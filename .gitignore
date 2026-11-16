@@ -1,0 +1,85 @@
+# Operating-system and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local environment and Python caches
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Native build products
+build/
+dist/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+*.out
+run
+runq
+
+# Model checkpoints and generated tensor data
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.gguf
+*.onnx
+*.npy
+*.npz
+stories*.bin
+model_q*.bin
+weights*.bin
+checkpoints/
+generated/
+
+# Vivado generated projects, runs, reports, and programming files
+.Xil/
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+xsim.dir/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+*.vcd
+*.fst
+*.dcp
+*.bit
+*.mcs
+*.prm
+*.ltx
+*.rpt
+*.xsa
+
+# Temporary work
+tmp/
+temp/
+
+# Intentionally keep RTL, XDC, Tcl, IP definitions, tokenizer files,
+# and small hand-selected .mem/.hex test vectors under version control.
