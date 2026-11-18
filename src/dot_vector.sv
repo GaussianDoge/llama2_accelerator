@@ -25,6 +25,7 @@ module dot_vector #(
     mac #(.PRECISION(PRECISION), .ACC_WIDTH(4*PRECISION)) mac_unit (
         .clk      (clk),
         .rst      (rst),
+        .clear_sum(1'b0),
         .in_side  (in_side),
         .in_top   (In_top),
         .sum      (sum),

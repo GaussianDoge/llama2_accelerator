@@ -8,9 +8,10 @@ module mac  #(
     input logic rst,
     input logic signed [PRECISION-1:0] in_side,
     input logic signed [PRECISION-1:0] in_top,
-    output logic signed [ACC_WIDTH-1:0] sum
+    output logic signed [ACC_WIDTH-1:0] sum,
     output logic [PRECISION-1:0] out_side,
-    output logic [PRECISION-1:0] out_top
+    output logic [PRECISION-1:0] out_top,
+    input logic clear_sum
 );
 
     // On each clk cycle
@@ -24,8 +25,10 @@ module mac  #(
             out_side <= in_side;
             out_top <= in_top;
 
-            // Add product to sum, adjusting for fixed-point representation
-            sum <= sum + in_side * in_top;
+            if (clear_sum)
+                sum <= '0;
+            else
+                sum <= sum + in_side * in_top;
         end
     end
 
