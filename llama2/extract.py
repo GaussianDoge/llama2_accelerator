@@ -2,7 +2,7 @@ from pathlib import Path
 import struct
 import numpy as np
 
-data = Path("./stories260K.bin").read_bytes()
+data = Path("llama2/stories260K.bin").read_bytes()
 
 dim, hidden, layers, heads, kv_heads, signed_vocab, seq_len = \
     struct.unpack_from("<7i", data, 0)
@@ -197,3 +197,13 @@ for bits in (8, 4):
 report_text = "\n".join(report) + "\n"
 (out_dir / "precision_report.txt").write_text(report_text, encoding="utf-8")
 print(report_text)
+# Example: save layer 0 Wq
+np.save("wq_layer0.npy", weights["wq"][0])
+
+wq = weights["wq"][0]
+words = wq.flatten(order="C").view("<u4")
+
+out_path = Path(__file__).resolve().parent / "wq_layer0.mem"
+with out_path.open("w") as f:
+    for word in words:
+        f.write(f"{int(word):08x}\n")
