@@ -30,7 +30,9 @@ module dot_vector #(
         .in_top   (In_top),
         .sum      (sum),
         .out_side (),
-        .out_top  ()
+        .out_top  (),
+        .enable   (1'b1),
+        .first    (1'b0)
     );
 
     always_ff @(posedge clk or posedge rst) begin
