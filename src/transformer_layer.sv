@@ -2,8 +2,8 @@
 
 module transformer_layer (
     input logic clk,
-    input logic rst,
-    input logic 
+    input logic rst
 );
+    
 
 endmodule

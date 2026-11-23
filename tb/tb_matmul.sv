@@ -127,7 +127,9 @@ module tb_matmul;
     initial begin
         repeat (2) @(negedge clk);
         rst = 0;
+        run_case(8, 8, 8, 1, 2, 330);
         run_case(1, 64, 64, 3, 5, 11);
+        run_case(1, 32, 64, 43, 71, 410);
         run_case(9, 13, 17, 17, 13, 93);
         run_case(1, 64, 172, 7, 19, 245);
         $display("PASS: BRAM tile reads, MMU accumulation, and contiguous result writes");
