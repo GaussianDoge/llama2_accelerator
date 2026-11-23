@@ -1,4 +1,5 @@
 `timescale 1ns / 1ps
+// It accepts two 8x8 Int8 martices and perform dot product
 
 module mmu #(
     parameter int PRECISION = 8,
