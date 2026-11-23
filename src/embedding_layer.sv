@@ -1,4 +1,4 @@
-`timescale 1p / 1ps
+`timescale 1ps / 1ps
 
 module embedding_layer #(
     parameter int PRECISION = 8
