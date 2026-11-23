@@ -5,12 +5,31 @@ module rmsnorm_layer #(
 ) (
     input logic clk,
     input logic rst,
-    input logic [63:0][PRECISION-1:0] activation,
+    input logic [31:0] ss,
+    input logic [31:0] size,
     input logic [63:0][PRECISION-1:0] weights,
-    output logic [63:0][PRECISION-1:0] out
+    input logic [63:0][PRECISION-1:0] xb,
+    output logic [63:0][PRECISION-1:0] out,
+    output logic done
 );
-    always_comb begin
 
+    logic [2:0] count;
+    localparam logic[31:0] epsilon = 32'h0000_00A8;
+
+    always_ff @(posedge clk or posedge rst) begin
+        if (rst) begin
+            out <= '0;
+            count <= '0;
+        end else begin
+            out[8*count]   <= 1(ss/size + epsilon) * xb[8*count]   * weights[8*count];
+            out[8*count+1] <= 1(ss/size + epsilon) * xb[8*count+1] * weights[8*count+1];
+            out[8*count+2] <= 1(ss/size + epsilon) * xb[8*count+2] * weights[8*count+2];
+            out[8*count+3] <= 1(ss/size + epsilon) * xb[8*count+3] * weights[8*count+3];
+            out[8*count+4] <= 1(ss/size + epsilon) * xb[8*count+4] * weights[8*count+4];
+            out[8*count+5] <= 1(ss/size + epsilon) * xb[8*count+5] * weights[8*count+5];
+            out[8*count+6] <= 1(ss/size + epsilon) * xb[8*count+6] * weights[8*count+6];
+            out[8*count+7] <= 1(ss/size + epsilon) * xb[8*count+7] * weights[8*count+7];
+        end
     end
 
 endmodule
