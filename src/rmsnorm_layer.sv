@@ -15,6 +15,7 @@ module rmsnorm_layer #(
 
     logic [2:0] count;
     localparam logic[31:0] epsilon = 32'h0000_00A8;
+    assign done = count == 3'b111;
 
     always_ff @(posedge clk or posedge rst) begin
         if (rst) begin
@@ -29,6 +30,12 @@ module rmsnorm_layer #(
             out[8*count+5] <= 1(ss/size + epsilon) * xb[8*count+5] * weights[8*count+5];
             out[8*count+6] <= 1(ss/size + epsilon) * xb[8*count+6] * weights[8*count+6];
             out[8*count+7] <= 1(ss/size + epsilon) * xb[8*count+7] * weights[8*count+7];
+            
+            if (count < 3'b111) begin
+                count <= count + 1;
+            end else begin
+                count <= 1'b000;
+            end
         end
     end
 
