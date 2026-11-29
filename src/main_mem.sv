@@ -2,19 +2,22 @@
 
 // Unified on-chip memory subsystem for the Stories260K PYNQ-Z2 accelerator.
 //
-// Memory banks:
-//   - act_mem   : 2048 x 32-bit Q16.16 activation / score / logit scratchpad
-//                 (1-cycle synchronous read, compatible with softmax.sv).
-//   - a_mem     : 32 x 512-bit packed INT8 activation tile bank in distributed
-//                 RAM with a 2-cycle registered read matching b_mem timing.
-//   - b_mem     : 4112 x 512-bit tiled INT8 weight ROM/RAM (263,168 bytes,
-//                 2-cycle read with OUTPUT_REGISTER=1, compatible with matmul.sv).
-//   - c_mem     : 512 x 32-bit raw INT32 MATMUL accumulator scratchpad.
-//   - const_mem : 4728 x 16-bit scales, norm gains, and RoPE tables (9,456 bytes).
-//   - k_cache   : 10240 x 8-bit INT8 key cache  ([5, 64, 4, 8]).
-//   - v_cache   : 10240 x 8-bit INT8 value cache ([5, 64, 4, 8]).
-//   - k_shift   : 320 x 8-bit key packing shifts   ([5, 64]).
-//   - v_shift   : 320 x 8-bit value packing shifts ([5, 64]).
+// Memory banks (Zynq-7020 BRAM-optimized: ~71.5 physical BRAM36 tiles):
+//   - act_mem     : 2048 x 32-bit Q16.16 activation / score / logit scratchpad
+//                   (1-cycle synchronous read, compatible with softmax.sv).
+//   - a_mem       : 32 x 512-bit packed INT8 activation tile bank in distributed
+//                   RAM with a 2-cycle registered read matching b_mem timing.
+//   - b_mem_main  : 4096 x 512-bit tiled INT8 weight BRAM (addresses 0..4095,
+//                   262,144 bytes, 64 BRAM36 tiles, 2-cycle OUTPUT_REGISTER=1).
+//   - b_mem_tail  : 16 x 512-bit tiled INT8 weight tail in distributed LUT ROM/RAM
+//                   (addresses 4096..4111, 1,024 bytes, 0 BRAM, 2-cycle registered
+//                   read matching b_mem_main latency).
+//   - c_mem       : 512 x 32-bit raw INT32 MATMUL accumulator scratchpad.
+//   - const_mem   : 4728 x 16-bit scales, norm gains, and RoPE tables (9,456 bytes).
+//   - k_cache     : 10240 x 8-bit INT8 key cache  ([5, 64, 4, 8]).
+//   - v_cache     : 10240 x 8-bit INT8 value cache ([5, 64, 4, 8]).
+//   - k_shift     : 320 x 8-bit key packing shifts   ([5, 64], distributed RAM).
+//   - v_shift     : 320 x 8-bit value packing shifts ([5, 64], distributed RAM).
 //
 // Activation bank word map (act_mem, 4-byte words):
 //   0x01 X      :    0 ..   63  (64)
@@ -38,22 +41,27 @@
 //   ROPE_COS [64,4]  : 4216 .. 4471  (256 int16, Q4.14)
 //   ROPE_SIN [64,4]  : 4472 .. 4727  (256 int16, Q4.14)
 module main_mem #(
-    parameter WEIGHT_INIT_FILE = "",
-    parameter CONST_INIT_FILE  = "",
-    parameter int ACT_DEPTH    = 2048,
-    parameter int A_DEPTH      = 32,
-    parameter int B_DEPTH      = 4112,
-    parameter int C_DEPTH      = 512,
-    parameter int CONST_DEPTH  = 4728,
-    parameter int KV_DEPTH     = 10240,
-    parameter int SHIFT_DEPTH  = 320,
-    localparam int ACT_AW      = $clog2(ACT_DEPTH),
-    localparam int A_AW        = $clog2(A_DEPTH),
-    localparam int B_AW        = $clog2(B_DEPTH),
-    localparam int C_AW        = $clog2(C_DEPTH),
-    localparam int CONST_AW    = $clog2(CONST_DEPTH),
-    localparam int KV_AW       = $clog2(KV_DEPTH),
-    localparam int SHIFT_AW    = $clog2(SHIFT_DEPTH)
+    parameter WEIGHT_INIT_FILE      = "",
+    parameter WEIGHT_TAIL_INIT_FILE = "",
+    parameter CONST_INIT_FILE       = "",
+    parameter int ACT_DEPTH         = 2048,
+    parameter int A_DEPTH           = 32,
+    parameter int B_MAIN_DEPTH      = 4096,
+    parameter int B_TAIL_DEPTH      = 16,
+    parameter int B_DEPTH           = B_MAIN_DEPTH + B_TAIL_DEPTH,
+    parameter int C_DEPTH           = 512,
+    parameter int CONST_DEPTH       = 4728,
+    parameter int KV_DEPTH          = 10240,
+    parameter int SHIFT_DEPTH       = 320,
+    localparam int ACT_AW           = $clog2(ACT_DEPTH),
+    localparam int A_AW             = $clog2(A_DEPTH),
+    localparam int B_AW             = $clog2(B_DEPTH),
+    localparam int B_MAIN_AW        = $clog2(B_MAIN_DEPTH),
+    localparam int B_TAIL_AW        = $clog2(B_TAIL_DEPTH),
+    localparam int C_AW             = $clog2(C_DEPTH),
+    localparam int CONST_AW         = $clog2(CONST_DEPTH),
+    localparam int KV_AW            = $clog2(KV_DEPTH),
+    localparam int SHIFT_AW         = $clog2(SHIFT_DEPTH)
 ) (
     input  logic clk,
 
@@ -73,7 +81,7 @@ module main_mem #(
     input  logic [A_AW-1:0]      a_write_addr,
     input  logic [511:0]         a_write_data,
 
-    // Weight tile bank B (512-bit tiles, 2-cycle read latency)
+    // Weight tile bank B (512-bit tiles, 2-cycle read latency across main + tail)
     input  logic                 b_read_enable,
     input  logic [B_AW-1:0]      b_read_addr,
     output logic [511:0]         b_read_data,
@@ -144,7 +152,7 @@ module main_mem #(
     );
 
     // 2. Activation tile bank A in distributed RAM (saves 8 BRAM36 on Zynq-7020).
-    // Two-stage read register matches b_mem's OUTPUT_REGISTER=1 latency.
+    // Two-stage read register matches b_mem's 2-cycle latency.
     (* ram_style = "distributed" *)
     logic [511:0] a_words [0:A_DEPTH-1];
     logic [511:0] a_read_stage;
@@ -157,21 +165,57 @@ module main_mem #(
             a_words[a_write_addr] <= a_write_data;
     end
 
-    // 3. Tiled INT8 weight BRAM B (OUTPUT_REGISTER=1 -> 2-cycle read)
+    // 3. Split tiled INT8 weight bank B:
+    //    - 4096-entry power-of-2 BRAM (64 BRAM36 tiles) for addresses 0..4095
+    //    - 16-entry distributed LUT ROM/RAM for tail addresses 4096..4111
+    //    Both paths have identical 2-cycle registered read latency and hold
+    //    their output while b_read_enable is low.
+    wire b_rd_is_tail = (b_read_addr >= B_AW'(B_MAIN_DEPTH));
+    wire b_wr_is_tail = (b_write_addr >= B_AW'(B_MAIN_DEPTH));
+    wire [B_MAIN_AW-1:0] b_rd_main_addr = b_read_addr[B_MAIN_AW-1:0];
+    wire [B_MAIN_AW-1:0] b_wr_main_addr = b_write_addr[B_MAIN_AW-1:0];
+    wire [B_TAIL_AW-1:0] b_rd_tail_addr = b_read_addr[B_TAIL_AW-1:0];
+    wire [B_TAIL_AW-1:0] b_wr_tail_addr = b_write_addr[B_TAIL_AW-1:0];
+
+    logic [511:0] b_main_data;
     mem #(
         .DATA_WIDTH      (512),
-        .DEPTH           (B_DEPTH),
+        .DEPTH           (B_MAIN_DEPTH),
         .INIT_FILE       (WEIGHT_INIT_FILE),
         .OUTPUT_REGISTER (1)
-    ) b_mem (
+    ) b_mem_main (
         .clk          (clk),
-        .read_enable  (b_read_enable),
-        .read_addr    (b_read_addr),
-        .read_data    (b_read_data),
-        .write_enable (b_write_enable),
-        .write_addr   (b_write_addr),
+        .read_enable  (b_read_enable && !b_rd_is_tail),
+        .read_addr    (b_rd_main_addr),
+        .read_data    (b_main_data),
+        .write_enable (b_write_enable && !b_wr_is_tail),
+        .write_addr   (b_wr_main_addr),
         .write_data   (b_write_data)
     );
+
+    (* ram_style = "distributed", rom_style = "distributed" *)
+    logic [511:0] b_tail_words [0:B_TAIL_DEPTH-1];
+    if (WEIGHT_TAIL_INIT_FILE != "") begin : gen_b_tail_init
+        initial $readmemh(WEIGHT_TAIL_INIT_FILE, b_tail_words);
+    end
+
+    logic [511:0] b_tail_stage, b_tail_data;
+    logic         b_sel_stage, b_sel_reg;
+
+    always_ff @(posedge clk) begin
+        if (b_read_enable) begin
+            b_sel_stage <= b_rd_is_tail;
+            if (b_rd_is_tail)
+                b_tail_stage <= b_tail_words[b_rd_tail_addr];
+        end
+        b_sel_reg   <= b_sel_stage;
+        b_tail_data <= b_tail_stage;
+
+        if (b_write_enable && b_wr_is_tail)
+            b_tail_words[b_wr_tail_addr] <= b_write_data;
+    end
+
+    assign b_read_data = b_sel_reg ? b_tail_data : b_main_data;
 
     // 4. INT32 MATMUL accumulator scratchpad BRAM
     mem #(
