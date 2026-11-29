@@ -15,26 +15,25 @@ module rmsnorm_layer #(
 
     logic [2:0] count;
     localparam logic[31:0] epsilon = 32'h0000_00A8;
-    assign done = count == 3'b111;
+    logic [31:0] denom;
+    assign denom = (size != 32'd0) ? ((ss / size) + epsilon) : epsilon;
 
     always_ff @(posedge clk or posedge rst) begin
         if (rst) begin
             out <= '0;
             count <= '0;
+            done <= 1'b0;
         end else begin
-            out[8*count]   <= 1(ss/size + epsilon) * xb[8*count]   * weights[8*count];
-            out[8*count+1] <= 1(ss/size + epsilon) * xb[8*count+1] * weights[8*count+1];
-            out[8*count+2] <= 1(ss/size + epsilon) * xb[8*count+2] * weights[8*count+2];
-            out[8*count+3] <= 1(ss/size + epsilon) * xb[8*count+3] * weights[8*count+3];
-            out[8*count+4] <= 1(ss/size + epsilon) * xb[8*count+4] * weights[8*count+4];
-            out[8*count+5] <= 1(ss/size + epsilon) * xb[8*count+5] * weights[8*count+5];
-            out[8*count+6] <= 1(ss/size + epsilon) * xb[8*count+6] * weights[8*count+6];
-            out[8*count+7] <= 1(ss/size + epsilon) * xb[8*count+7] * weights[8*count+7];
+            for (int i = 0; i < 8; i++) begin
+                out[8*count + i] <= (xb[8*count + i] * weights[8*count + i]) / denom;
+            end
             
             if (count < 3'b111) begin
-                count <= count + 1;
+                count <= count + 3'd1;
+                done <= 1'b0;
             end else begin
-                count <= 1'b000;
+                count <= 3'b000;
+                done <= 1'b1;
             end
         end
     end
