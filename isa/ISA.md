@@ -126,3 +126,15 @@ xvlog -sv src/mem.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.
 xelab tb_controller -s controller_test
 xsim controller_test -runall
 ```
+
+The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, and `ROPE` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. `ROPE` uses the sine and cosine tables in the constants bank and updates Q or K one pair at a time. The first external command is `KV_STORE` at PC 7. The integration test holds that command and checks X, NORM, Q, K, and V for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers nonzero positions, signed rounding and saturation, and in-place writes.
+
+From the repository root in a Vivado command shell, run
+
+```sh
+xvlog -sv -i src src/mem.sv src/mac.sv src/mmu_core.sv src/mmu.sv src/matmul.sv src/main_mem.sv src/matmul_exec.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.sv src/controller.sv src/embedding_layer.sv src/rmsnorm_layer.sv src/rmsnorm_exec.sv src/rope.sv src/rope_exec.sv src/accelerator_top.sv tb/tb_embed_rmsnorm.sv tb/tb_rope_exec.sv
+xelab tb_embed_rmsnorm -s embed_norm_test
+xsim embed_norm_test -runall
+xelab tb_rope_exec -s rope_exec_test
+xsim rope_exec_test -runall
+```
