@@ -1,0 +1,177 @@
+`timescale 1ns / 1ps
+
+// Run from the project root with the Stories260K INT8 export.
+// Check layer-0 projections through position-zero RoPE using the checkpoint.
+module tb_embed_rmsnorm #(
+    parameter MODEL_FILE = "llama2/weights_export/int8.mem",
+    parameter PROGRAM_FILE = "isa/forward.mem"
+);
+    localparam int EMB = 0, WQ = 33792, WK = 38016, WV = 40128, ATTN_GAIN = 266352;
+    localparam int ROPE_COS = 267760, ROPE_SIN = 268272;
+    logic [7:0] model_bytes [0:268783];
+    int x[64], norm[64], packed_norm[64];
+    int shift;
+
+    logic clk = 0, rst = 1, start_valid = 0, prompt_valid = 0;
+    logic start_ready, prompt_ready, ext_valid;
+    logic [8:0] token;
+    logic [7:0] ext_pc, ext_op;
+    logic read_en = 0, weight_we = 0, const_we = 0;
+    logic [10:0] read_addr;
+    logic [31:0] read_data;
+    logic [12:0] weight_addr, const_addr;
+    logic [511:0] weight_data;
+    logic [15:0] const_data;
+    always #5 clk = ~clk;
+
+    accelerator_top #(.PROG_INIT_FILE(PROGRAM_FILE)) dut (
+        .clk, .rst, .start_valid, .start_ready, .prompt_len(7'd1), .max_new(7'd1),
+        .sample_on_arm(1'b0), .prompt_ready, .prompt_valid, .prompt_token(token),
+        .out_valid(), .out_ready(1'b1), .out_token(), .busy(), .done(), .error(),
+        .sample_request(), .sample_valid(1'b0), .sample_token(9'd0),
+        .ext_exec_valid(ext_valid), .ext_exec_ready(1'b0), .ext_exec_done(1'b0),
+        .ext_exec_pc(ext_pc), .ext_exec_op(ext_op), .ext_exec_d(), .ext_exec_a(), .ext_exec_b(),
+        .ext_exec_layer(), .ext_exec_pos(), .ext_exec_token(), .ext_exec_selected_token(9'd0),
+        .ext_act_read_enable(read_en), .ext_act_read_addr(read_addr), .ext_act_read_data(read_data),
+        .ext_act_write_enable(1'b0), .ext_act_write_addr('0), .ext_act_write_data('0),
+        .ext_b_write_enable(weight_we), .ext_b_write_addr(weight_addr), .ext_b_write_data(weight_data),
+        .ext_const_write_enable(const_we), .ext_const_write_addr(const_addr), .ext_const_write_data(const_data)
+    );
+
+    function automatic logic [15:0] word_at(input int addr);
+        return {model_bytes[addr+1], model_bytes[addr]};
+    endfunction
+
+    function automatic int nearest_even(input real value);
+        real lower;
+        int whole;
+        lower = $floor(value);
+        whole = $rtoi(lower);
+        return whole + int'((value-lower > 0.5) || (value-lower == 0.5 && whole[0]));
+    endfunction
+
+    // The reference below reads ordinary checkpoint rows. Only the FPGA
+    // preload transposes and packs them into the hardware's 8x8 tiles.
+    task automatic load_matrix(input int raw_base, rows, tile_base, scale_base);
+        for (int k = 0; k < 64; k += 8)
+            for (int n = 0; n < rows; n += 8) begin
+                weight_we = 1;
+                weight_addr = tile_base + (k/8)*(rows/8) + n/8;
+                for (int r = 0; r < 8; r++)
+                    for (int c = 0; c < 8; c++)
+                        weight_data[8*(8*r+c) +: 8] = model_bytes[raw_base + 64*(n+c) + k+r];
+                @(negedge clk);
+            end
+        weight_we = 0;
+        for (int n = 0; n < rows; n++) begin
+            const_we = 1;
+            const_addr = scale_base + n;
+            const_data = word_at(raw_base + 64*rows + 2*n);
+            @(negedge clk);
+        end
+        const_we = 0;
+    endtask
+
+    task automatic check_word(input int addr, expected);
+        read_en = 1;
+        read_addr = addr;
+        @(negedge clk);
+        if (read_data !== expected)
+            $fatal(1, "token %0d word %0d: got %0d, expected %0d", token, addr, $signed(read_data), expected);
+        read_en = 0;
+    endtask
+
+    task automatic check_projection(input int raw_base, rows, frac_bits, dest);
+        int acc, weight_code, scale;
+        for (int n = 0; n < rows; n++) begin
+            acc = 0;
+            for (int k = 0; k < 64; k++) begin
+                weight_code = $signed(model_bytes[raw_base + 64*n + k]);
+                acc += packed_norm[k] * weight_code;
+            end
+            scale = word_at(raw_base + 64*rows + 2*n);
+            check_word(dest+n, nearest_even(real'(acc)*scale * (2.0 ** (shift-frac_bits))));
+        end
+    endtask
+
+    task automatic check_token(input int id);
+        real sum_sq;
+        int scale, gain, max_abs, code;
+        rst = 1;
+        @(negedge clk);
+        rst = 0;
+        @(negedge clk);
+        if (!start_ready) $fatal(1, "controller did not accept start");
+        start_valid = 1;
+        @(negedge clk);
+        start_valid = 0;
+        if (!prompt_ready) $fatal(1, "controller did not request prompt token");
+        token = id;
+        prompt_valid = 1;
+        @(negedge clk);
+        prompt_valid = 0;
+        wait (ext_valid);
+        @(negedge clk);
+        if (ext_pc !== 8'd7 || ext_op !== 8'h05)
+            $fatal(1, "expected KV_STORE after RoPE, got PC %0d opcode %h", ext_pc, ext_op);
+
+        sum_sq = 0.0;
+        scale = word_at(64*512 + 2*id);
+        for (int i = 0; i < 64; i++) begin
+            code = $signed(model_bytes[64*id+i]);
+            x[i] = nearest_even(real'(code)*scale/64.0);
+            sum_sq += real'(x[i])*x[i];
+            check_word(i, x[i]);
+        end
+        max_abs = 0;
+        for (int i = 0; i < 64; i++) begin
+            gain = $signed(word_at(ATTN_GAIN+2*i));
+            norm[i] = nearest_even(16.0*x[i]*gain / $sqrt(sum_sq/64.0 + 42950.0));
+            if (norm[i] > max_abs) max_abs = norm[i];
+            if (-norm[i] > max_abs) max_abs = -norm[i];
+            check_word(64+i, norm[i]);
+        end
+        shift = 0;
+        while (max_abs > (127 << shift)) shift++;
+        for (int i = 0; i < 64; i++)
+            packed_norm[i] = nearest_even(real'(norm[i]) / (2.0 ** shift));
+        check_projection(WQ, 64, 22, 128);
+        check_projection(WK, 32, 22, 192);
+        check_projection(WV, 32, 24, 224);
+    endtask
+
+    initial begin
+        $readmemh(MODEL_FILE, model_bytes);
+        if ($isunknown(model_bytes[268783])) $fatal(1, "Missing Stories260K INT8 export: %s", MODEL_FILE);
+        @(negedge clk);
+        load_matrix(EMB, 512, 0, 0);
+        load_matrix(WQ, 64, 512, 512);
+        load_matrix(WK, 32, 576, 576);
+        load_matrix(WV, 32, 608, 608);
+        for (int i = 0; i < 64; i++) begin
+            const_we = 1;
+            const_addr = 3512+i;
+            const_data = word_at(ATTN_GAIN+2*i);
+            @(negedge clk);
+        end
+        for (int i = 0; i < 4; i++) begin
+            const_addr = 4216+i;
+            const_data = word_at(ROPE_COS+2*i);
+            @(negedge clk);
+            const_addr = 4472+i;
+            const_data = word_at(ROPE_SIN+2*i);
+            @(negedge clk);
+        end
+        const_we = 0;
+        for (int id = 0; id <= 8; id++) check_token(id);
+        check_token(403);
+        check_token(511);
+        $display("PASS: EMBED through RoPE at position zero for 11 tokens (2816 words)");
+        $finish;
+    end
+
+    initial begin
+        #3000000;
+        $fatal(1, "EMBED/RMSNorm integration timed out");
+    end
+endmodule
