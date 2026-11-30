@@ -1,4 +1,4 @@
-# aclk {FREQ_HZ 100000000 CLK_DOMAIN accelerator_processing_system7_0_0_FCLK_CLK0 PHASE 0.0}
+# aclk {FREQ_HZ 50000000 CLK_DOMAIN accelerator_processing_system7_0_0_FCLK_CLK0 PHASE 0.0}
 # Clock Domain: accelerator_processing_system7_0_0_FCLK_CLK0
-create_clock -name aclk -period 10.000 [get_ports aclk]
+create_clock -name aclk -period 20.000 [get_ports aclk]
 # Generated clocks
