@@ -102,6 +102,7 @@ module matmul_exec #(
     logic [15:0]        wr_idx;
 
     `include "tensor_base.svh"
+    `include "activation_quantize.svh"
 
     // (layer, weight matrix ID) -> {const_mem word base, fraction_bits F}
     // F values match weights_export/int8.json for Stories260K.
@@ -126,46 +127,6 @@ module matmul_exec #(
             default: begin base = '0; f = 5'd22; end
         endcase
         return {base, f};
-    endfunction
-
-    // Smallest integer s in 0..25 such that peak <= 127 * 2^s (0 for zero vector).
-    function automatic logic [4:0] calc_act_shift(input logic [32:0] peak);
-        logic [4:0] s;
-        s = 5'd25;
-        for (int i = 25; i >= 0; i--) begin
-            if (peak <= (33'd127 << i))
-                s = 5'(i);
-        end
-        return s;
-    endfunction
-
-    // Signed Q16.16 -> signed INT8 via round-to-nearest-even(raw / 2^s) + saturate.
-    function automatic logic [7:0] quantize_act(
-        input logic [31:0] raw_bits,
-        input logic [4:0]  s
-    );
-        logic signed [32:0] raw_ext, q_floor, rounded;
-        logic [32:0]        mask, rem, half;
-        logic               round_up;
-
-        raw_ext = $signed({raw_bits[31], raw_bits});
-        if (s == 5'd0) begin
-            rounded = raw_ext;
-        end else begin
-            q_floor  = raw_ext >>> s;
-            mask     = (33'd1 << s) - 33'd1;
-            rem      = raw_ext & mask;
-            half     = 33'd1 << (s - 5'd1);
-            round_up = (rem > half) || ((rem == half) && q_floor[0]);
-            rounded  = q_floor + (round_up ? 33'sd1 : 33'sd0);
-        end
-
-        if (rounded > 33'sd127)
-            return 8'h7f;
-        else if (rounded < -33'sd128)
-            return 8'h80;
-        else
-            return rounded[7:0];
     endfunction
 
     // Signed accumulator * unsigned row scale * 2^(s - F) with round-to-nearest-even
@@ -206,9 +167,7 @@ module matmul_exec #(
     wire pack_rd_en  = (state == PACK_A)    && (rd_idx < k_reg);
     wire scale_rd_en = (state == SCALE_OUT) && (rd_idx < n_reg);
 
-    wire [32:0] abs_val  = act_read_data[31]
-                         ? (33'd0 - {1'b1, act_read_data})
-                         : {1'b0, act_read_data};
+    wire [32:0] abs_val  = activation_magnitude(act_read_data);
     wire [32:0] next_max = (abs_val > max_abs) ? abs_val : max_abs;
 
     wire [2:0]  pack_lane   = proc_idx[2:0];

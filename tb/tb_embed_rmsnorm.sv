@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // Run from the project root with the Stories260K INT8 export.
-// Check layer-0 projections through position-zero RoPE using the checkpoint.
+// Check layer-0 projections and KV cache writes at position zero.
 module tb_embed_rmsnorm #(
     parameter MODEL_FILE = "llama2/weights_export/int8.mem",
     parameter PROGRAM_FILE = "isa/forward.mem"
@@ -94,6 +94,33 @@ module tb_embed_rmsnorm #(
         end
     endtask
 
+    task automatic check_cached_vector(input int source, input bit is_value);
+        int signed raw[32];
+        longint signed word, magnitude, peak;
+        int cache_shift;
+        logic [7:0] actual_shift, actual_code, expected_code;
+        peak = 0;
+        for (int i = 0; i < 32; i++) begin
+            raw[i] = $signed(dut.u_main_mem.act_mem.words[source+i]);
+            word = raw[i];
+            magnitude = word < 0 ? -word : word;
+            if (magnitude > peak) peak = magnitude;
+        end
+        cache_shift = 0;
+        while (peak > (64'd127 << cache_shift)) cache_shift++;
+        actual_shift = is_value ? dut.u_main_mem.v_shift_mem[0] : dut.u_main_mem.k_shift_mem[0];
+        if (actual_shift !== 8'(cache_shift))
+            $fatal(1, "token %0d vector %0d: cache shift %0d expected %0d",
+                   token, is_value, actual_shift, cache_shift);
+        for (int i = 0; i < 32; i++) begin
+            actual_code = is_value ? dut.u_main_mem.v_cache.words[i] : dut.u_main_mem.k_cache.words[i];
+            expected_code = 8'(nearest_even(real'(raw[i]) / (2.0 ** cache_shift)));
+            if (actual_code !== expected_code)
+                $fatal(1, "token %0d vector %0d lane %0d: cache code %h expected %h",
+                       token, is_value, i, actual_code, expected_code);
+        end
+    endtask
+
     task automatic check_token(input int id);
         real sum_sq;
         int scale, gain, max_abs, code;
@@ -112,8 +139,8 @@ module tb_embed_rmsnorm #(
         prompt_valid = 0;
         wait (ext_valid);
         @(negedge clk);
-        if (ext_pc !== 8'd7 || ext_op !== 8'h05)
-            $fatal(1, "expected KV_STORE after RoPE, got PC %0d opcode %h", ext_pc, ext_op);
+        if (ext_pc !== 8'd8 || ext_op !== 8'h06)
+            $fatal(1, "expected ATTN_SCORE after KV_STORE, got PC %0d opcode %h", ext_pc, ext_op);
 
         sum_sq = 0.0;
         scale = word_at(64*512 + 2*id);
@@ -138,6 +165,8 @@ module tb_embed_rmsnorm #(
         check_projection(WQ, 64, 22, 128);
         check_projection(WK, 32, 22, 192);
         check_projection(WV, 32, 24, 224);
+        check_cached_vector(192, 1'b0);
+        check_cached_vector(224, 1'b1);
     endtask
 
     initial begin
@@ -166,7 +195,7 @@ module tb_embed_rmsnorm #(
         for (int id = 0; id <= 8; id++) check_token(id);
         check_token(403);
         check_token(511);
-        $display("PASS: EMBED through RoPE at position zero for 11 tokens (2816 words)");
+        $display("PASS: EMBED through KV_STORE for 11 tokens (2816 activation words, 704 cache bytes, 22 shifts)");
         $finish;
     end
 
