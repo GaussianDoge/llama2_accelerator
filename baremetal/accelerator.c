@@ -3,7 +3,6 @@
 
 #include "sleep.h"
 #include "xil_io.h"
-#include "xtime_l.h"
 
 /* Address Editor assigns axi_lite_accel_bd_0 a 4 KiB segment here. */
 #define ACCEL_BASE       0x40000000U
@@ -88,9 +87,9 @@ void accelerator_reset(void)
 
 static const char *wait_status(uint32_t mask, uint32_t *status)
 {
-    XTime start, now;
-    XTime_GetTime(&start);
-    do {
+    enum { POLL_DELAY_US = 50, POLL_ATTEMPTS = 200000 };
+
+    for (unsigned attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
         *status = read_reg(REG_STATUS);
         if (*status & STATUS_ERROR) {
             return "Accelerator reported an error.";
@@ -98,8 +97,9 @@ static const char *wait_status(uint32_t mask, uint32_t *status)
         if (*status & mask) {
             return NULL;
         }
-        XTime_GetTime(&now);
-    } while (now - start < (XTime)COUNTS_PER_SECOND * 10);
+        usleep(POLL_DELAY_US);
+    }
+
     return "Timed out waiting for the accelerator.";
 }
 
