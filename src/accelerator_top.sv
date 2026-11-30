@@ -69,7 +69,8 @@ module accelerator_top #(
     input  logic [15:0]         ext_const_write_data
 );
     localparam logic [7:0] OP_EMBED = 8'h01, OP_RMSNORM = 8'h02, OP_MATMUL = 8'h03;
-    localparam logic [7:0] OP_ROPE = 8'h04, OP_KV_STORE = 8'h05, OP_SOFTMAX = 8'h07;
+    localparam logic [7:0] OP_ROPE = 8'h04, OP_KV_STORE = 8'h05;
+    localparam logic [7:0] OP_ATTN_SCORE = 8'h06, OP_SOFTMAX = 8'h07, OP_ATTN_MIX = 8'h08;
     localparam logic [7:0] TENSOR_K = 8'h04;
     `include "tensor_base.svh"
 
@@ -108,7 +109,7 @@ module accelerator_top #(
         logic [ACT_AW-1:0] wa;
         logic [31:0] wd;
     } act_port_t;
-    act_port_t act, mm_act, norm_act, rope_act, softmax_act;
+    act_port_t act, mm_act, norm_act, rope_act, score_act, softmax_act, mix_act;
     logic [31:0] act_read_data;
     logic embed_busy, embed_done, embed_b_re, embed_const_re, embed_we;
     logic [B_AW-1:0] embed_b_ra;
@@ -125,6 +126,16 @@ module accelerator_top #(
     logic [13:0] kv_wa;
     logic [8:0] kv_shift_wa;
     logic [7:0] kv_wd, kv_shift_wd;
+    logic score_busy, score_done;
+    logic k_re, k_shift_re;
+    logic [13:0] k_ra;
+    logic [8:0] k_shift_ra;
+    logic [7:0] k_rd, k_shift_rd;
+    logic mix_busy, mix_done;
+    logic v_re, v_shift_re;
+    logic [13:0] v_ra;
+    logic [8:0] v_shift_ra;
+    logic [7:0] v_rd, v_shift_rd;
 
     // MATMUL tile, accumulator and scale ports
     logic                wrp_a_we;
@@ -149,7 +160,9 @@ module accelerator_top #(
             OP_MATMUL:  {exec_ready, exec_done} = {mm_exec_ready, mm_exec_done};
             OP_ROPE:    {exec_ready, exec_done} = {!rst && !rope_busy, rope_done};
             OP_KV_STORE: {exec_ready, exec_done} = {!rst && !kv_busy, kv_done};
+            OP_ATTN_SCORE: {exec_ready, exec_done} = {!rst && !score_busy, score_done};
             OP_SOFTMAX: {exec_ready, exec_done} = {!rst && !softmax_busy, softmax_done};
+            OP_ATTN_MIX: {exec_ready, exec_done} = {!rst && !mix_busy, mix_done};
             default: begin
                 {exec_ready, exec_done} = {ext_exec_ready, ext_exec_done};
                 ext_exec_valid = exec_valid;
@@ -174,7 +187,9 @@ module accelerator_top #(
         else if (norm_busy) act = norm_act;
         else if (rope_busy) act = rope_act;
         else if (kv_busy) act = {kv_re, kv_ra, 1'b0, {ACT_AW{1'b0}}, 32'd0};
+        else if (score_busy) act = score_act;
         else if (softmax_busy) act = softmax_act;
+        else if (mix_busy) act = mix_act;
         else if (embed_busy) act = {1'b0, {ACT_AW{1'b0}}, embed_we, embed_wa, embed_wd};
     end
 
@@ -275,11 +290,31 @@ module accelerator_top #(
         .shift_write_addr(kv_shift_wa), .shift_write_data(kv_shift_wd)
     );
 
+    attention u_attention (
+        .clk, .rst, .start(exec_valid && exec_op == OP_ATTN_SCORE),
+        .query_base(src_base), .score_base(dest_base), .layer(exec_layer), .pos(exec_pos),
+        .busy(score_busy), .done(score_done),
+        .act_read_enable(score_act.re), .act_read_addr(score_act.ra), .act_read_data,
+        .act_write_enable(score_act.we), .act_write_addr(score_act.wa), .act_write_data(score_act.wd),
+        .k_read_enable(k_re), .k_read_addr(k_ra), .k_read_data(k_rd),
+        .k_shift_read_enable(k_shift_re), .k_shift_read_addr(k_shift_ra), .k_shift_read_data(k_shift_rd)
+    );
+
     softmax_exec u_softmax (
         .clk, .rst, .start(exec_valid && exec_op == OP_SOFTMAX),
         .dest_base, .pos(exec_pos), .busy(softmax_busy), .done(softmax_done),
         .act_read_enable(softmax_act.re), .act_read_addr(softmax_act.ra), .act_read_data,
         .act_write_enable(softmax_act.we), .act_write_addr(softmax_act.wa), .act_write_data(softmax_act.wd)
+    );
+
+    attn_mix_exec u_attn_mix (
+        .clk, .rst, .start(exec_valid && exec_op == OP_ATTN_MIX),
+        .prob_base(src_base), .ctx_base(dest_base), .layer(exec_layer), .pos(exec_pos),
+        .busy(mix_busy), .done(mix_done),
+        .act_read_enable(mix_act.re), .act_read_addr(mix_act.ra), .act_read_data,
+        .act_write_enable(mix_act.we), .act_write_addr(mix_act.wa), .act_write_data(mix_act.wd),
+        .v_read_enable(v_re), .v_read_addr(v_ra), .v_read_data(v_rd),
+        .v_shift_read_enable(v_shift_re), .v_shift_read_addr(v_shift_ra), .v_shift_read_data(v_shift_rd)
     );
 
     // 3. MATMUL execution wrapper (OP == 0x03)
@@ -389,27 +424,27 @@ module accelerator_top #(
         .const_write_enable   (ext_const_write_enable),
         .const_write_addr     (ext_const_write_addr),
         .const_write_data     (ext_const_write_data),
-        .k_read_enable        (1'b0),
-        .k_read_addr          ('0),
-        .k_read_data          (),
+        .k_read_enable        (k_re),
+        .k_read_addr          (k_ra),
+        .k_read_data          (k_rd),
         .k_write_enable       (k_we),
         .k_write_addr         (kv_wa),
         .k_write_data         (kv_wd),
-        .v_read_enable        (1'b0),
-        .v_read_addr          ('0),
-        .v_read_data          (),
+        .v_read_enable        (v_re),
+        .v_read_addr          (v_ra),
+        .v_read_data          (v_rd),
         .v_write_enable       (v_we),
         .v_write_addr         (kv_wa),
         .v_write_data         (kv_wd),
-        .k_shift_read_enable  (1'b0),
-        .k_shift_read_addr    ('0),
-        .k_shift_read_data    (),
+        .k_shift_read_enable  (k_shift_re),
+        .k_shift_read_addr    (k_shift_ra),
+        .k_shift_read_data    (k_shift_rd),
         .k_shift_write_enable (k_shift_we),
         .k_shift_write_addr   (kv_shift_wa),
         .k_shift_write_data   (kv_shift_wd),
-        .v_shift_read_enable  (1'b0),
-        .v_shift_read_addr    ('0),
-        .v_shift_read_data    (),
+        .v_shift_read_enable  (v_shift_re),
+        .v_shift_read_addr    (v_shift_ra),
+        .v_shift_read_data    (v_shift_rd),
         .v_shift_write_enable (v_shift_we),
         .v_shift_write_addr   (kv_shift_wa),
         .v_shift_write_data   (kv_shift_wd)

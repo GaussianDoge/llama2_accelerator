@@ -79,7 +79,7 @@ Use signed 32-bit activations and logits with 16 fractional bits. Their real val
 
 For query head `h`, use KV head `h >> 1`. A code's byte offset within either cache is `((LAYER*64 + t)*4 + (h >> 1))*8 + lane`. Score row `h` starts at `ATT.base + 4*64*h` bytes. The softmax wrapper issues one row at a time and waits for its final probability write. Compute `POS+1` in at least seven bits so position 63 produces length 64. At position zero each row contains one probability of `0x8000` and its context vector equals the reconstructed V head.
 
-`ATTN_SCORE` can reuse the 8×8 array. Put the two query heads that share a KV head in two rows of an A tile. Gather up to eight timesteps of that KV head as columns of a writable B tile. One tile multiply gives both query heads' dots for that time block. Apply each column's key shift and write only the valid scores. For `ATTN_MIX`, a time-multiplexed unsigned-16 × signed-8 multiply-accumulate path preserves all 15 probability fractional bits. Read each V head once per timestep and use it for both query heads.
+`ATTN_SCORE` streams one byte per clock from the K cache. Two MACs accumulate the dots for the query heads that share that key. The score scaler uses the query shift and cached key shift, then writes the two scores to their respective rows. `ATTN_MIX` fetches two probabilities and one V shift for each timestep. Each V byte feeds both query heads. The two weighted sums retain all 15 probability fractional bits until the final context write.
 
 ## Prompt and decode control
 
@@ -127,16 +127,20 @@ xelab tb_controller -s controller_test
 xsim controller_test -runall
 ```
 
-The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, `ROPE`, `KV_STORE`, and `SOFTMAX` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The `kv_store_exec` wrapper scans K and V separately and uses the same rounding rule as MATMUL. It stores each shift with the last byte of its vector. The `softmax_exec` wrapper runs the row engine between the external `ATTN_SCORE` and `ATTN_MIX` commands and releases the activation bank after the eighth row. The first external command is `ATTN_SCORE` at PC 8. The integration test holds that command and checks X, NORM, Q, K, V, and the KV cache entries for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes.
+The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, `ROPE`, `KV_STORE`, `ATTN_SCORE`, `SOFTMAX`, and `ATTN_MIX` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The `kv_store_exec` wrapper scans K and V separately and uses the same rounding rule as MATMUL. It stores each shift with the last byte of its vector. The `softmax_exec` wrapper normalizes the scores and releases the activation bank after the eighth row. The `attn_mix_exec` wrapper writes all 64 context values before the WO projection reads them. The first external command is `ADD` at PC 12. The integration test holds that command and checks X, NORM, Q, K, V, the KV cache, the probabilities, and the context for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes.
 
 From the repository root in a Vivado command shell, run
 
 ```sh
-xvlog -sv -i src src/mem.sv src/mac.sv src/mmu_core.sv src/mmu.sv src/matmul.sv src/main_mem.sv src/matmul_exec.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.sv src/controller.sv src/embedding_layer.sv src/rmsnorm_layer.sv src/rmsnorm_exec.sv src/rope.sv src/rope_exec.sv src/kv_store_exec.sv src/expo.sv src/softmax_reciprocal.sv src/softmax.sv src/softmax_exec.sv src/accelerator_top.sv tb/tb_embed_rmsnorm.sv tb/tb_rope_exec.sv
+xvlog -sv -i src src/mem.sv src/mac.sv src/mmu_core.sv src/mmu.sv src/matmul.sv src/main_mem.sv src/matmul_exec.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.sv src/controller.sv src/embedding_layer.sv src/rmsnorm_layer.sv src/rmsnorm_exec.sv src/rope.sv src/rope_exec.sv src/kv_store_exec.sv src/attention.sv src/expo.sv src/softmax_reciprocal.sv src/softmax.sv src/softmax_exec.sv src/attn_mix_exec.sv src/accelerator_top.sv tb/tb_embed_rmsnorm.sv tb/tb_rope_exec.sv tb/tb_attention.sv tb/tb_attn_mix.sv
 xelab tb_embed_rmsnorm -s embed_norm_test
 xsim embed_norm_test -runall
 xelab tb_rope_exec -s rope_exec_test
 xsim rope_exec_test -runall
+xelab tb_attention -s attention_test
+xsim attention_test -runall
+xelab tb_attn_mix -s attn_mix_test
+xsim attn_mix_test -runall
 ```
 
 The standalone `tb_rope` test uses `src/rope_lut.mem`. Generate it with `python gen_rope_lut.py` before running that test. The accelerator reads its coefficients from the constants bank.

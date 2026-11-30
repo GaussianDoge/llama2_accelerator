@@ -1,12 +1,12 @@
 `timescale 1ns / 1ps
 
 // Run from the project root with the Stories260K INT8 export.
-// Check layer-0 projections and KV cache writes at position zero.
+// Check layer-0 projections, KV cache writes, and attention at position zero.
 module tb_embed_rmsnorm #(
     parameter MODEL_FILE = "llama2/weights_export/int8.mem",
     parameter PROGRAM_FILE = "isa/forward.mem"
 );
-    localparam int EMB = 0, WQ = 33792, WK = 38016, WV = 40128, ATTN_GAIN = 266352;
+    localparam int EMB = 0, WQ = 33792, WK = 38016, WV = 40128, WO = 42240, ATTN_GAIN = 266352;
     localparam int ROPE_COS = 267760, ROPE_SIN = 268272;
     logic [7:0] model_bytes [0:268783];
     int x[64], norm[64], packed_norm[64];
@@ -139,8 +139,8 @@ module tb_embed_rmsnorm #(
         prompt_valid = 0;
         wait (ext_valid);
         @(negedge clk);
-        if (ext_pc !== 8'd8 || ext_op !== 8'h06)
-            $fatal(1, "expected ATTN_SCORE after KV_STORE, got PC %0d opcode %h", ext_pc, ext_op);
+        if (ext_pc !== 8'd12 || ext_op !== 8'h09)
+            $fatal(1, "expected ADD after the WO projection, got PC %0d opcode %h", ext_pc, ext_op);
 
         sum_sq = 0.0;
         scale = word_at(64*512 + 2*id);
@@ -167,6 +167,12 @@ module tb_embed_rmsnorm #(
         check_projection(WV, 32, 24, 224);
         check_cached_vector(192, 1'b0);
         check_cached_vector(224, 1'b1);
+        for (int h = 0; h < 8; h++) begin
+            check_word(1280+64*h, 32'h0000_8000);
+            for (int lane = 0; lane < 8; lane++)
+                check_word(256+8*h+lane, int'($signed(dut.u_main_mem.v_cache.words[8*(h/2)+lane]))
+                                       <<< dut.u_main_mem.v_shift_mem[0][4:0]);
+        end
     endtask
 
     initial begin
@@ -177,6 +183,7 @@ module tb_embed_rmsnorm #(
         load_matrix(WQ, 64, 512, 512);
         load_matrix(WK, 32, 576, 576);
         load_matrix(WV, 32, 608, 608);
+        load_matrix(WO, 64, 640, 640);
         for (int i = 0; i < 64; i++) begin
             const_we = 1;
             const_addr = 3512+i;
@@ -195,7 +202,7 @@ module tb_embed_rmsnorm #(
         for (int id = 0; id <= 8; id++) check_token(id);
         check_token(403);
         check_token(511);
-        $display("PASS: EMBED through KV_STORE for 11 tokens (2816 activation words, 704 cache bytes, 22 shifts)");
+        $display("PASS: EMBED through attention and WO for 11 tokens (704 cache bytes, 88 probabilities, 704 context words)");
         $finish;
     end
 
