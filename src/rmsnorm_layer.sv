@@ -16,7 +16,6 @@ module rmsnorm_layer (
     typedef enum logic [1:0] {IDLE, SCALE, COMPUTE} state_t;
     state_t state;
 
-    // A Q16.16 result is 128 * xb[i] * weights[i] / sqrt(ss) in raw units.
     // Compute floor(sqrt(2^108 / ss)) once. The factor has 47 fraction bits.
     logic [SCALE_BITS-1:0] factor;
     logic [5:0] bits_left;
