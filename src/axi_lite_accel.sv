@@ -21,7 +21,8 @@ module axi_lite_accel #(
     parameter WEIGHT_INIT_FILE      = "mem/weights_b_main.mem",
     parameter WEIGHT_TAIL_INIT_FILE = "mem/weights_b_tail.mem",
     parameter CONST_INIT_FILE       = "mem/consts_rom.mem",
-    parameter int AXI_ADDR_WIDTH    = 6
+    parameter int AXI_ADDR_WIDTH    = 6,
+    parameter SWIGLU_LUT_FILE       = "src/swiglu_lut.mem"
 ) (
     input  logic                      s_axi_aclk,
     input  logic                      s_axi_aresetn,
@@ -222,7 +223,8 @@ module axi_lite_accel #(
         .PROG_INIT_FILE        (PROG_INIT_FILE),
         .WEIGHT_INIT_FILE      (WEIGHT_INIT_FILE),
         .WEIGHT_TAIL_INIT_FILE (WEIGHT_TAIL_INIT_FILE),
-        .CONST_INIT_FILE       (CONST_INIT_FILE)
+        .CONST_INIT_FILE       (CONST_INIT_FILE),
+        .SWIGLU_LUT_FILE       (SWIGLU_LUT_FILE)
     ) u_accel (
         .clk                     (s_axi_aclk),
         .rst                     (accel_rst),

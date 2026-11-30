@@ -72,7 +72,9 @@ Use signed 32-bit activations and logits with 16 fractional bits. Their real val
 | Activation packing | For each input vector choose the smallest integer `s ≥ 0` with `max(abs(raw)) ≤ 127 × 2^s`. Store `q = round(raw / 2^s)` in signed INT8. A zero vector uses `s=0`. Widen before taking the absolute value of the most negative INT32. |
 | `EMBED` and `MATMUL` | An exported weight is `w8 × scale_word[n] / 2^F`. `F` comes from that matrix's metadata. Embedding writes `round(w8 × scale_word[TOKEN] × 2^(16-F))`. For a projection, accumulate `acc[n] = Σ q[k] × w8[n,k]` in signed INT32, then write `round(acc[n] × scale_word[n] × 2^(s-F))`. Widen before multiplying by the unsigned 16-bit scale word. |
 | `RMSNORM` | In real units compute `gain[i] × x[i] / sqrt(mean(x²) + 1e-5)`, then encode the result. Exported gains are signed 16-bit with 12 fractional bits. Squaring Q16.16 gives 32 fractional bits. In those units epsilon rounds to 42,950. Keep enough guard bits for the 64-element sum before dividing by 64. |
-| `ROPE` and `SWIGLU` | RoPE uses the exported signed sine and cosine entries with 14 fractional bits. Apply `(x·cos − y·sin, x·sin + y·cos)` to each original pair. For SwiGLU, evaluate the gate in real units and round the product once on output. |
+| `ROPE` | Use the exported signed sine and cosine entries with 14 fractional bits. Apply `(x·cos − y·sin, x·sin + y·cos)` to each original pair. |
+| `ADD` | Add the two signed Q16.16 words in 33 bits and saturate to signed INT32. |
+| `SWIGLU` | Approximate SiLU as `max(x,0) − c(abs(x))` with `c(z) = z/(1 + exp(z))`. Interpolate a Q30 correction table at intervals of 1/128 and use zero correction for `abs(x) >= 32`. Round and saturate the final product to Q16.16. |
 | `KV_STORE` | Apply activation packing separately to each 32-element K and V vector. Store one byte for each shift at `[layer,pos]`. Cache codes occupy 20,480 bytes and shifts occupy another 640 bytes. |
 | `ATTN_SCORE` | Pack the 64-element Q once. For each 8-element dot, write signed 16-bit `round(dot × 11585 × 2^(sQ+sK-39))` into the low half of a score word. The constant is `round(2^15/√8)` and the result has eight fractional bits. |
 | `SOFTMAX` and `ATTN_MIX` | Treat the output as **unsigned** with 15 fractional bits. `0x8000` represents probability 1. For each output component write `round(Σ_t(prob_code[t] × v8[t] × 2^sV[t]) / 32768)` on the common activation scale. Keep the signed sum wide until the final rounding. |
@@ -127,12 +129,14 @@ xelab tb_controller -s controller_test
 xsim controller_test -runall
 ```
 
-The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, `ROPE`, `KV_STORE`, `ATTN_SCORE`, `SOFTMAX`, and `ATTN_MIX` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The `kv_store_exec` wrapper scans K and V separately and uses the same rounding rule as MATMUL. It stores each shift with the last byte of its vector. The `softmax_exec` wrapper normalizes the scores and releases the activation bank after the eighth row. The `attn_mix_exec` wrapper writes all 64 context values before the WO projection reads them. The first external command is `ADD` at PC 12. The integration test holds that command and checks X, NORM, Q, K, V, the KV cache, the probabilities, and the context for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes.
+The accelerator top runs through the classifier on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The `kv_store_exec` wrapper scans K and V separately and uses the same rounding rule as MATMUL. It stores each shift with the last byte of its vector. The `softmax_exec` wrapper normalizes the scores and releases the activation bank after the eighth row. The `attn_mix_exec` wrapper writes all 64 context values before the WO projection reads them. The `elementwise_exec` wrapper streams operand pairs for both residual `ADD` instructions and `SWIGLU`. In greedy mode `SELECT` at PC 22 goes to the extension port. In ARM sampling mode `sample_request` marks the 512 logits ready to read from the activation bank.
+
+The prefix integration test inserts a stalled `SELECT` after WO so it can check the original X, NORM, Q, K, V, cache entries, probabilities, and context for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes. The elementwise test covers both operations with saturated inputs and in-place destinations.
 
 From the repository root in a Vivado command shell, run
 
 ```sh
-xvlog -sv -i src src/mem.sv src/mac.sv src/mmu_core.sv src/mmu.sv src/matmul.sv src/main_mem.sv src/matmul_exec.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.sv src/controller.sv src/embedding_layer.sv src/rmsnorm_layer.sv src/rmsnorm_exec.sv src/rope.sv src/rope_exec.sv src/kv_store_exec.sv src/attention.sv src/expo.sv src/softmax_reciprocal.sv src/softmax.sv src/softmax_exec.sv src/attn_mix_exec.sv src/accelerator_top.sv tb/tb_embed_rmsnorm.sv tb/tb_rope_exec.sv tb/tb_attention.sv tb/tb_attn_mix.sv
+xvlog -sv -i src src/mem.sv src/mac.sv src/mmu_core.sv src/mmu.sv src/matmul.sv src/main_mem.sv src/matmul_exec.sv src/skid_buffer.sv src/fetch.sv src/decoder.sv src/execute.sv src/controller.sv src/embedding_layer.sv src/rmsnorm_layer.sv src/rmsnorm_exec.sv src/rope.sv src/rope_exec.sv src/kv_store_exec.sv src/attention.sv src/expo.sv src/softmax_reciprocal.sv src/softmax.sv src/softmax_exec.sv src/attn_mix_exec.sv src/swiglu.sv src/elementwise_exec.sv src/accelerator_top.sv tb/tb_embed_rmsnorm.sv tb/tb_rope_exec.sv tb/tb_attention.sv tb/tb_attn_mix.sv tb/tb_elementwise.sv
 xelab tb_embed_rmsnorm -s embed_norm_test
 xsim embed_norm_test -runall
 xelab tb_rope_exec -s rope_exec_test
@@ -141,6 +145,10 @@ xelab tb_attention -s attention_test
 xsim attention_test -runall
 xelab tb_attn_mix -s attn_mix_test
 xsim attn_mix_test -runall
+xelab tb_elementwise -s elementwise_test
+xsim elementwise_test -runall
 ```
 
 The standalone `tb_rope` test uses `src/rope_lut.mem`. Generate it with `python gen_rope_lut.py` before running that test. The accelerator reads its coefficients from the constants bank.
+
+The accelerator uses `src/swiglu_lut.mem` for the SiLU correction table. Regenerate it with `python gen_swiglu_lut.py`.

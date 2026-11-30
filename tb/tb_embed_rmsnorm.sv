@@ -4,7 +4,8 @@
 // Check layer-0 projections, KV cache writes, and attention at position zero.
 module tb_embed_rmsnorm #(
     parameter MODEL_FILE = "llama2/weights_export/int8.mem",
-    parameter PROGRAM_FILE = "isa/forward.mem"
+    parameter PROGRAM_FILE = "isa/forward.mem",
+    parameter SWIGLU_LUT_FILE = "src/swiglu_lut.mem"
 );
     localparam int EMB = 0, WQ = 33792, WK = 38016, WV = 40128, WO = 42240, ATTN_GAIN = 266352;
     localparam int ROPE_COS = 267760, ROPE_SIN = 268272;
@@ -24,7 +25,7 @@ module tb_embed_rmsnorm #(
     logic [15:0] const_data;
     always #5 clk = ~clk;
 
-    accelerator_top #(.PROG_INIT_FILE(PROGRAM_FILE)) dut (
+    accelerator_top #(.PROG_INIT_FILE(PROGRAM_FILE), .SWIGLU_LUT_FILE(SWIGLU_LUT_FILE)) dut (
         .clk, .rst, .start_valid, .start_ready, .prompt_len(7'd1), .max_new(7'd1),
         .sample_on_arm(1'b0), .prompt_ready, .prompt_valid, .prompt_token(token),
         .out_valid(), .out_ready(1'b1), .out_token(), .busy(), .done(), .error(),
@@ -139,8 +140,8 @@ module tb_embed_rmsnorm #(
         prompt_valid = 0;
         wait (ext_valid);
         @(negedge clk);
-        if (ext_pc !== 8'd12 || ext_op !== 8'h09)
-            $fatal(1, "expected ADD after the WO projection, got PC %0d opcode %h", ext_pc, ext_op);
+        if (ext_pc !== 8'd12 || ext_op !== 8'h0c)
+            $fatal(1, "expected the test stop after WO, got PC %0d opcode %h", ext_pc, ext_op);
 
         sum_sq = 0.0;
         scale = word_at(64*512 + 2*id);
@@ -179,6 +180,8 @@ module tb_embed_rmsnorm #(
         $readmemh(MODEL_FILE, model_bytes);
         if ($isunknown(model_bytes[268783])) $fatal(1, "Missing Stories260K INT8 export: %s", MODEL_FILE);
         @(negedge clk);
+        // Stop before the residual changes X. SELECT waits on the extension port.
+        dut.u_imem.words[12] = 32'h0c0c0b00;
         load_matrix(EMB, 512, 0, 0);
         load_matrix(WQ, 64, 512, 512);
         load_matrix(WK, 32, 576, 576);

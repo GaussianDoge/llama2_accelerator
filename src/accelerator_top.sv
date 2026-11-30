@@ -7,6 +7,7 @@ module accelerator_top #(
     parameter WEIGHT_INIT_FILE      = "",
     parameter WEIGHT_TAIL_INIT_FILE = "",
     parameter CONST_INIT_FILE       = "",
+    parameter SWIGLU_LUT_FILE       = "src/swiglu_lut.mem",
     localparam int ACT_AW           = 11,
     localparam int A_AW             = 5,
     localparam int B_AW             = 13,
@@ -71,6 +72,7 @@ module accelerator_top #(
     localparam logic [7:0] OP_EMBED = 8'h01, OP_RMSNORM = 8'h02, OP_MATMUL = 8'h03;
     localparam logic [7:0] OP_ROPE = 8'h04, OP_KV_STORE = 8'h05;
     localparam logic [7:0] OP_ATTN_SCORE = 8'h06, OP_SOFTMAX = 8'h07, OP_ATTN_MIX = 8'h08;
+    localparam logic [7:0] OP_ADD = 8'h09, OP_SWIGLU = 8'h0a;
     localparam logic [7:0] TENSOR_K = 8'h04;
     `include "tensor_base.svh"
 
@@ -109,7 +111,7 @@ module accelerator_top #(
         logic [ACT_AW-1:0] wa;
         logic [31:0] wd;
     } act_port_t;
-    act_port_t act, mm_act, norm_act, rope_act, score_act, softmax_act, mix_act;
+    act_port_t act, mm_act, norm_act, rope_act, score_act, softmax_act, mix_act, elementwise_act;
     logic [31:0] act_read_data;
     logic embed_busy, embed_done, embed_b_re, embed_const_re, embed_we;
     logic [B_AW-1:0] embed_b_ra;
@@ -136,6 +138,7 @@ module accelerator_top #(
     logic [13:0] v_ra;
     logic [8:0] v_shift_ra;
     logic [7:0] v_rd, v_shift_rd;
+    logic elementwise_busy, elementwise_done;
 
     // MATMUL tile, accumulator and scale ports
     logic                wrp_a_we;
@@ -163,6 +166,7 @@ module accelerator_top #(
             OP_ATTN_SCORE: {exec_ready, exec_done} = {!rst && !score_busy, score_done};
             OP_SOFTMAX: {exec_ready, exec_done} = {!rst && !softmax_busy, softmax_done};
             OP_ATTN_MIX: {exec_ready, exec_done} = {!rst && !mix_busy, mix_done};
+            OP_ADD, OP_SWIGLU: {exec_ready, exec_done} = {!rst && !elementwise_busy, elementwise_done};
             default: begin
                 {exec_ready, exec_done} = {ext_exec_ready, ext_exec_done};
                 ext_exec_valid = exec_valid;
@@ -190,6 +194,7 @@ module accelerator_top #(
         else if (score_busy) act = score_act;
         else if (softmax_busy) act = softmax_act;
         else if (mix_busy) act = mix_act;
+        else if (elementwise_busy) act = elementwise_act;
         else if (embed_busy) act = {1'b0, {ACT_AW{1'b0}}, embed_we, embed_wa, embed_wd};
     end
 
@@ -315,6 +320,16 @@ module accelerator_top #(
         .act_write_enable(mix_act.we), .act_write_addr(mix_act.wa), .act_write_data(mix_act.wd),
         .v_read_enable(v_re), .v_read_addr(v_ra), .v_read_data(v_rd),
         .v_shift_read_enable(v_shift_re), .v_shift_read_addr(v_shift_ra), .v_shift_read_data(v_shift_rd)
+    );
+
+    elementwise_exec #(.SWIGLU_LUT_FILE(SWIGLU_LUT_FILE)) u_elementwise (
+        .clk, .rst, .start(exec_valid && (exec_op == OP_ADD || exec_op == OP_SWIGLU)),
+        .use_swiglu(exec_op == OP_SWIGLU),
+        .a_base(src_base), .b_base(tensor_base_word(exec_b)), .dest_base,
+        .busy(elementwise_busy), .done(elementwise_done),
+        .act_read_enable(elementwise_act.re), .act_read_addr(elementwise_act.ra), .act_read_data,
+        .act_write_enable(elementwise_act.we), .act_write_addr(elementwise_act.wa),
+        .act_write_data(elementwise_act.wd)
     );
 
     // 3. MATMUL execution wrapper (OP == 0x03)
