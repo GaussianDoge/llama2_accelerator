@@ -127,7 +127,7 @@ xelab tb_controller -s controller_test
 xsim controller_test -runall
 ```
 
-The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, and `ROPE` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. `ROPE` uses the sine and cosine tables in the constants bank and updates Q or K one pair at a time. The first external command is `KV_STORE` at PC 7. The integration test holds that command and checks X, NORM, Q, K, and V for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers nonzero positions, signed rounding and saturation, and in-place writes.
+The accelerator top executes `EMBED`, `RMSNORM`, `MATMUL`, and `ROPE` on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The first external command is `KV_STORE` at PC 7. The integration test holds that command and checks X, NORM, Q, K, and V for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes.
 
 From the repository root in a Vivado command shell, run
 
@@ -138,3 +138,5 @@ xsim embed_norm_test -runall
 xelab tb_rope_exec -s rope_exec_test
 xsim rope_exec_test -runall
 ```
+
+The standalone `tb_rope` test uses `src/rope_lut.mem`. Generate it with `python gen_rope_lut.py` before running that test. The accelerator reads its coefficients from the constants bank.
