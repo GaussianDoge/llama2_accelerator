@@ -4,39 +4,6 @@
 // must be in [1, N_HEADS]. Lane 0 occupies the least significant bits.
 // Start captures the vectors and reads one ROM row. Each following clock
 // rotates one 8-lane head. Done pulses after the last key head is written.
-module rope #(
-    parameter int PRECISION = 8,
-    parameter int N_HEADS = 8,
-    parameter int N_KV_HEADS = 4,
-    parameter LUT_FILE = "src/rope_lut.mem"
-) (
-    input logic clk, rst, start,
-    input logic [8:0] pos,
-    input logic [8*N_HEADS-1:0][PRECISION-1:0] q_in,
-    input logic [8*N_KV_HEADS-1:0][PRECISION-1:0] k_in,
-    output logic [8*N_HEADS-1:0][PRECISION-1:0] q_out,
-    output logic [8*N_KV_HEADS-1:0][PRECISION-1:0] k_out,
-    output logic busy, done
-);
-    localparam int TOTAL_HEADS = N_HEADS + N_KV_HEADS;
-    localparam int HEAD_AW = $clog2(TOTAL_HEADS);
-
-    logic [127:0] coeff_rom [0:511];
-    logic [127:0] coeff_row;
-    initial $readmemh(LUT_FILE, coeff_rom);
-
-    // All heads share the four coefficients from one synchronous ROM read.
-    always_ff @(posedge clk) begin
-        if (!rst && start && !busy) coeff_row <= coeff_rom[pos];
-    end
-
-    rope_heads #(.PRECISION(PRECISION), .N_HEADS(TOTAL_HEADS)) u_heads (
-        .clk, .rst, .start, .last_head_index(HEAD_AW'(TOTAL_HEADS-1)),
-        .coeff_row, .vector_in({k_in, q_in}), .vector_out({k_out, q_out}),
-        .busy, .done
-    );
-endmodule
-
 // Rotate one head per clock. Hold coeff_row and last_head_index through done.
 module rope_heads #(
     parameter int PRECISION = 8,

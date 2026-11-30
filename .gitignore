@@ -82,6 +82,7 @@ xsim.dir/
 tmp/
 temp/
 weights_export/
+src/acceleartor/
 
 # Intentionally keep RTL, XDC, Tcl, IP definitions, tokenizer files,
 # and small hand-selected .mem/.hex test vectors under version control.
