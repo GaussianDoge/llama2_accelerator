@@ -2,6 +2,7 @@
 #include "tokenizer.h"
 
 #include "xil_printf.h"
+#include "xiltimer.h"
 
 #define MAX_NEW_TOKENS ACCELERATOR_CONTEXT_LENGTH
 
@@ -63,12 +64,18 @@ static enum line_result read_prompt(void)
     }
 }
 
+struct generation_output {
+    uint16_t previous;
+    unsigned count;
+};
+
 static void emit_token(uint16_t token, void *context)
 {
-    uint16_t *previous = context;
+    struct generation_output *output = context;
     char byte_piece[2];
-    uart_text(tokenizer_decode(*previous, token, byte_piece));
-    *previous = token;
+    uart_text(tokenizer_decode(output->previous, token, byte_piece));
+    output->previous = token;
+    output->count++;
 }
 
 int main(void)
@@ -101,14 +108,25 @@ int main(void)
             continue;
         }
 
-        uint16_t previous = prompt_ids[count - 1];
+        struct generation_output output = { .previous = prompt_ids[count - 1] };
+        XTime start, end;
         uart_text(prompt);
-        error = accelerator_generate(prompt_ids, count, MAX_NEW_TOKENS, emit_token, &previous);
+        XTime_GetTime(&start);
+        error = accelerator_generate(prompt_ids, count, MAX_NEW_TOKENS, emit_token, &output);
+        XTime_GetTime(&end);
         uart_text("\n");
         if (error) {
             uart_text(error);
             uart_text("\n");
             accelerator_reset();
+            continue;
         }
+
+        // Time the full accelerator run, including prompt prefill and streamed output.
+        XTime elapsed = end - start;
+        uint64_t scaled_count = (uint64_t)output.count * (COUNTS_PER_SECOND) * 100;
+        uint64_t rate_hundredths = elapsed ? (scaled_count + elapsed / 2) / elapsed : 0;
+        xil_printf("%d.%02d tokens/s (%d generated)\r\n",
+                   (int)(rate_hundredths / 100), (int)(rate_hundredths % 100), (int)output.count);
     }
 }
