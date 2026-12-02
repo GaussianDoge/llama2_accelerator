@@ -61,7 +61,6 @@ static const char *wait_status(uint32_t mask, uint32_t *status)
 {
     enum { POLL_DELAY_US = 50, POLL_ATTEMPTS = 200000 };
 
-    /* Use the BSP's sleep API for a roughly 10 second timeout. */
     for (unsigned attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
         *status = read_reg(REG_STATUS);
         if (*status & STATUS_ERROR) {
@@ -70,8 +69,8 @@ static const char *wait_status(uint32_t mask, uint32_t *status)
         if (*status & mask) {
             return NULL;
         }
-        usleep(POLL_DELAY_US);
-    }
+        XTime_GetTime(&now);
+    } while (now - start < (XTime)COUNTS_PER_SECOND * 10);
     return "Timed out waiting for the accelerator.";
 }
 
