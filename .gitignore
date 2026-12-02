@@ -77,6 +77,11 @@ xsim.dir/
 *.rpt
 
 *.xpr
+_ide
+.rigel_lopper
+accelerator/
+*.srcs/
+tinyllama/
 
 # Temporary work
 tmp/

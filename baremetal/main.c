@@ -3,7 +3,7 @@
 
 #include "xil_printf.h"
 
-#define MAX_NEW_TOKENS 32
+#define MAX_NEW_TOKENS ACCELERATOR_CONTEXT_LENGTH
 
 static char prompt[512];
 static uint16_t prompt_ids[sizeof(prompt) + 1];
