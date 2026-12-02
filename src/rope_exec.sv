@@ -1,29 +1,32 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // Load Q or K and its coefficients from main memory, rotate, then write back.
 module rope_exec (
     input  logic clk, rst, start,
-    input  logic [10:0] src_base, dest_base,
-    input  logic [5:0] pos,
+    input  logic [`LLAMA_ACT_AW-1:0] src_base, dest_base,
+    input  logic [`LLAMA_POS_WIDTH-1:0] pos,
     input  logic is_key,
     output logic busy, done,
 
     output logic act_read_enable,
-    output logic [10:0] act_read_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_read_addr,
     input  logic signed [31:0] act_read_data,
     output logic const_read_enable,
-    output logic [12:0] const_read_addr,
+    output logic [`LLAMA_CONST_AW-1:0] const_read_addr,
     input  logic signed [15:0] const_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data
 );
-    localparam logic [12:0] COS_BASE = 13'd4216, SIN_BASE = 13'd4472;
+    localparam logic [`LLAMA_CONST_AW-1:0] COS_BASE = `LLAMA_ROPE_COS_BASE;
+    localparam logic [`LLAMA_CONST_AW-1:0] SIN_BASE = `LLAMA_ROPE_SIN_BASE;
     typedef enum logic [2:0] {IDLE, LOAD, START_CORE, WAIT_CORE, STORE} state_t;
     state_t state;
 
-    logic [10:0] source, dest;
-    logic [5:0] position, load_index;
+    logic [`LLAMA_ACT_AW-1:0] source, dest;
+    logic [`LLAMA_POS_WIDTH-1:0] position;
+    logic [5:0] load_index;
     logic [6:0] length, index;
     logic read_valid, core_done;
     logic [63:0][31:0] input_vector, output_vector;
@@ -37,12 +40,13 @@ module rope_exec (
 
     assign busy = state != IDLE;
     assign act_read_enable = !rst && state == LOAD && index != length;
-    assign act_read_addr = source + 11'(index);
+    assign act_read_addr = source + `LLAMA_ACT_AW'(index);
     // Read four cosines and four sines alongside the first eight lanes.
     assign const_read_enable = act_read_enable && index < 7'd8;
-    assign const_read_addr = (index[2] ? SIN_BASE : COS_BASE) + 13'({position, index[1:0]});
+    assign const_read_addr = (index[2] ? SIN_BASE : COS_BASE) +
+                             `LLAMA_CONST_AW'({position, index[1:0]});
     assign act_write_enable = !rst && state == STORE;
-    assign act_write_addr = dest + 11'(index);
+    assign act_write_addr = dest + `LLAMA_ACT_AW'(index);
     assign act_write_data = output_vector[index[5:0]];
 
     rope_heads #(.PRECISION(32), .N_HEADS(8), .ROUND_EVEN(1), .PIPELINED(1)) u_heads (

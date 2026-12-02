@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-
+`include "stories260k_config.svh"
 
 module accelerator_top #(
     parameter int PROGRAM_WORDS     = 24,
@@ -8,11 +8,11 @@ module accelerator_top #(
     parameter WEIGHT_TAIL_INIT_FILE = "",
     parameter CONST_INIT_FILE       = "",
     parameter SWIGLU_LUT_FILE       = "src/swiglu_lut.mem",
-    localparam int ACT_AW           = 11,
+    localparam int ACT_AW           = `LLAMA_ACT_AW,
     localparam int A_AW             = 5,
     localparam int B_AW             = 13,
     localparam int C_AW             = 9,
-    localparam int CONST_AW         = 13,
+    localparam int CONST_AW         = `LLAMA_CONST_AW,
     localparam int PROG_AW          = (PROGRAM_WORDS > 1) ? $clog2(PROGRAM_WORDS) : 1
 ) (
     input  logic clk,
@@ -21,8 +21,7 @@ module accelerator_top #(
     // Host / AXI control & token streaming interface
     input  logic       start_valid,
     output logic       start_ready,
-    input  logic [6:0] prompt_len,
-    input  logic [6:0] max_new,
+    input  logic [`LLAMA_COUNT_WIDTH-1:0] prompt_len, max_new,
     input  logic       sample_on_arm,
     output logic       prompt_ready,
     input  logic       prompt_valid,
@@ -49,7 +48,7 @@ module accelerator_top #(
     output logic [7:0]  ext_exec_a,
     output logic [7:0]  ext_exec_b,
     output logic [2:0]  ext_exec_layer,
-    output logic [5:0]  ext_exec_pos,
+    output logic [`LLAMA_POS_WIDTH-1:0] ext_exec_pos,
     output logic [8:0]  ext_exec_token,
     input  logic [8:0]  ext_exec_selected_token,
 
@@ -85,7 +84,7 @@ module accelerator_top #(
     logic        exec_valid, exec_ready, exec_done;
     logic [7:0]  exec_pc, exec_op, exec_d, exec_a, exec_b;
     logic [2:0]  exec_layer;
-    logic [5:0]  exec_pos;
+    logic [`LLAMA_POS_WIDTH-1:0] exec_pos;
     logic [8:0]  exec_token;
     logic [15:0] exec_m, exec_n, exec_k;
     logic [31:0] exec_b_base;
@@ -125,18 +124,18 @@ module accelerator_top #(
     logic kv_busy, kv_done, kv_re;
     logic [ACT_AW-1:0] kv_ra;
     logic k_we, v_we, k_shift_we, v_shift_we;
-    logic [13:0] kv_wa;
-    logic [8:0] kv_shift_wa;
+    logic [`LLAMA_KV_AW-1:0] kv_wa;
+    logic [`LLAMA_KV_SHIFT_AW-1:0] kv_shift_wa;
     logic [7:0] kv_wd, kv_shift_wd;
     logic score_busy, score_done;
     logic k_re, k_shift_re;
-    logic [13:0] k_ra;
-    logic [8:0] k_shift_ra;
+    logic [`LLAMA_KV_AW-1:0] k_ra;
+    logic [`LLAMA_KV_SHIFT_AW-1:0] k_shift_ra;
     logic [7:0] k_rd, k_shift_rd;
     logic mix_busy, mix_done;
     logic v_re, v_shift_re;
-    logic [13:0] v_ra;
-    logic [8:0] v_shift_ra;
+    logic [`LLAMA_KV_AW-1:0] v_ra;
+    logic [`LLAMA_KV_SHIFT_AW-1:0] v_shift_ra;
     logic [7:0] v_rd, v_shift_rd;
     logic elementwise_busy, elementwise_done;
 

@@ -5,7 +5,7 @@
 
 #define MAX_NEW_TOKENS ACCELERATOR_CONTEXT_LENGTH
 
-static char prompt[512];
+static char prompt[4096];
 static uint16_t prompt_ids[sizeof(prompt) + 1];
 
 static void uart_text(const char *text)
@@ -97,7 +97,7 @@ int main(void)
         size_t count = tokenizer_encode(prompt, prompt_ids,
                                         sizeof(prompt_ids) / sizeof(prompt_ids[0]));
         if (count > ACCELERATOR_CONTEXT_LENGTH) {
-            uart_text("Prompt exceeds 64 tokens including BOS.\n");
+            uart_text("Prompt exceeds the FPGA context length.\n");
             continue;
         }
 

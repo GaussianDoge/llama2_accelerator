@@ -1,10 +1,11 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module tb_elementwise #(
     parameter SWIGLU_LUT_FILE = "src/swiglu_lut.mem"
 );
     logic clk = 0, rst = 1, start = 0, use_swiglu, busy, done;
-    logic [10:0] a_base, b_base, dest_base, act_read_addr, act_write_addr;
+    logic [`LLAMA_ACT_AW-1:0] a_base, b_base, dest_base, act_read_addr, act_write_addr;
     logic act_read_enable, act_write_enable;
     logic [31:0] act_read_data, act_write_data;
     logic [31:0] words[2048], expected[172];
@@ -50,14 +51,14 @@ module tb_elementwise #(
     always @(posedge clk) if (!rst) begin
         if (act_read_enable) begin
             if (!busy || reads >= 2*length ||
-                act_read_addr !== 11'((reads[0] ? source_b : source_a) + reads/2))
+                act_read_addr !== `LLAMA_ACT_AW'((reads[0] ? source_b : source_a) + reads/2))
                 $fatal(1, "Bad elementwise read at %0d", act_read_addr);
             act_read_data <= words[act_read_addr];
             reads++;
         end
         if (act_write_enable) begin
             if (!busy || writes >= length || reads < 2*(writes+1) ||
-                act_write_addr !== 11'(dest+writes) || act_write_data !== expected[writes])
+                act_write_addr !== `LLAMA_ACT_AW'(dest+writes) || act_write_data !== expected[writes])
                 $fatal(1, "Length %0d lane %0d got %h expected %h",
                        length, writes, act_write_data, expected[writes]);
             words[act_write_addr] <= act_write_data;
@@ -98,7 +99,7 @@ module tb_elementwise #(
             expected[i] = swiglu_mode ? reference_swiglu(a,b) : clamp32(96'(a)+96'(b));
         end
         {reads, writes} = '0;
-        {a_base, b_base, dest_base} = {11'(source_a), 11'(source_b), 11'(dest)};
+        {a_base, b_base, dest_base} = {`LLAMA_ACT_AW'(source_a), `LLAMA_ACT_AW'(source_b), `LLAMA_ACT_AW'(dest)};
         use_swiglu = swiglu_mode;
         start = 1;
         @(negedge clk);

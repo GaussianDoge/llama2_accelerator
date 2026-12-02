@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { ACCELERATOR_CONTEXT_LENGTH = 64 };
+enum { ACCELERATOR_CONTEXT_LENGTH = 512 };
 
 /* Return NULL on success or a message to print on the UART. */
 const char *accelerator_init(void);

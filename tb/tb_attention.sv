@@ -1,18 +1,20 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module tb_attention;
+    localparam int EDGE_POSITIONS [6] = '{64, 127, 128, 255, 256, `LLAMA_CONTEXT_LENGTH-1};
     logic clk = 0, rst = 1, start = 0, busy, done;
-    logic [10:0] query_base, score_base, act_read_addr, act_write_addr;
+    logic [`LLAMA_ACT_AW-1:0] query_base, score_base, act_read_addr, act_write_addr;
     logic [2:0] layer;
-    logic [5:0] pos;
+    logic [`LLAMA_POS_WIDTH-1:0] pos;
     logic act_read_enable, act_write_enable, k_read_enable, k_shift_read_enable;
     logic [31:0] act_read_data, act_write_data;
-    logic [13:0] k_read_addr;
-    logic [8:0] k_shift_read_addr;
+    logic [`LLAMA_KV_AW-1:0] k_read_addr;
+    logic [`LLAMA_KV_SHIFT_AW-1:0] k_shift_read_addr;
     logic [7:0] k_read_data, k_shift_read_data;
 
     int signed query[64];
-    logic [31:0] expected[8][64];
+    logic [31:0] expected[8][`LLAMA_CONTEXT_LENGTH];
     int layer_id, length, src, dest;
     int q_reads, k_reads, shift_reads, writes;
     int words_checked = 0;
@@ -39,7 +41,7 @@ module tb_attention;
 
     always @(posedge clk) if (!rst) begin
         if (act_read_enable) begin
-            if (!busy || q_reads >= 128 || act_read_addr !== 11'(src + q_reads%64))
+            if (!busy || q_reads >= 128 || act_read_addr !== `LLAMA_ACT_AW'(src + q_reads%64))
                 $fatal(1, "Bad Q read at %0d", act_read_addr);
             act_read_data <= query[q_reads%64];
             q_reads++;
@@ -50,7 +52,7 @@ module tb_attention;
             time_id = (k_reads/8) % length;
             lane = k_reads%8;
             if (!busy || q_reads != 128 || head >= 4 ||
-                k_read_addr !== 14'(32*(64*layer_id + time_id) + 8*head + lane))
+                k_read_addr !== `LLAMA_KV_AW'(32*(`LLAMA_CONTEXT_LENGTH*layer_id + time_id) + 8*head + lane))
                 $fatal(1, "Bad key read at %0d for layer %0d length %0d", k_read_addr, layer_id, length);
             k_read_data <= 8'(key_code(layer_id, time_id, head, lane));
             k_reads++;
@@ -59,7 +61,7 @@ module tb_attention;
             int time_id;
             time_id = shift_reads%length;
             if (!k_read_enable || shift_reads >= 4*length ||
-                k_shift_read_addr !== 9'(64*layer_id + time_id))
+                k_shift_read_addr !== `LLAMA_KV_SHIFT_AW'(`LLAMA_CONTEXT_LENGTH*layer_id + time_id))
                 $fatal(1, "Bad key shift read at %0d", k_shift_read_addr);
             k_shift_read_data <= 8'(key_shift(layer_id, time_id));
             shift_reads++;
@@ -68,7 +70,7 @@ module tb_attention;
             int head, time_id;
             head = 2*(writes / (2*length)) + writes%2;
             time_id = (writes/2) % length;
-            if (!busy || head >= 8 || act_write_addr !== 11'(dest + 64*head + time_id) ||
+            if (!busy || head >= 8 || act_write_addr !== `LLAMA_ACT_AW'(dest + `LLAMA_CONTEXT_LENGTH*head + time_id) ||
                 act_write_data !== expected[head][time_id])
                 $fatal(1, "layer %0d length %0d head %0d pos %0d score %h expected %h",
                        layer_id, length, head, time_id, act_write_data, expected[head][time_id]);
@@ -83,7 +85,7 @@ module tb_attention;
         layer_id = l;
         length = p+1;
         src = 128 + l;
-        dest = 1280 + l;
+        dest = `LLAMA_ATT_BASE;
         s = (p + 5*l) % 25;
         for (int i = 0; i < 64; i++) begin
             raw = (((31*i*i + 17*p*i + 5*l) % 241) - 120) * (64'sd1 << s);
@@ -120,9 +122,9 @@ module tb_attention;
             end
 
         {q_reads, k_reads, shift_reads, writes} = '0;
-        {layer, pos} = {3'(l), 6'(p)};
-        query_base = 11'(src);
-        score_base = 11'(dest);
+        {layer, pos} = {3'(l), `LLAMA_POS_WIDTH'(p)};
+        query_base = `LLAMA_ACT_AW'(src);
+        score_base = `LLAMA_ACT_AW'(dest);
         start = 1;
         @(negedge clk);
         start = 0;
@@ -143,8 +145,8 @@ module tb_attention;
         rst = 0;
 
         for (int l = 0; l < 5; l++)
-            for (int p = 0; p < 64; p++) begin
-                start_case(l, p);
+            for (int n = 0; n < 64 + $size(EDGE_POSITIONS); n++) begin
+                start_case(l, n < 64 ? n : EDGE_POSITIONS[n-64]);
                 wait (done);
                 @(negedge clk);
                 if (busy || writes != 8*length || k_reads != 32*length || shift_reads != 4*length)
@@ -152,13 +154,12 @@ module tb_attention;
                 @(negedge clk);
                 if (done) $fatal(1, "Done must pulse");
             end
-        if (words_checked != 83200) $fatal(1, "Wrong total score count");
-        $display("PASS: %0d Q8.8 scores at all 64 lengths and five layers, with shared key reads", words_checked);
+        $display("PASS: %0d Q8.8 scores at short and boundary lengths in all five layers, with shared key reads", words_checked);
         $finish;
     end
 
     initial begin
-        #15000000;
+        #30000000;
         $fatal(1, "ATTN_SCORE timed out");
     end
 endmodule

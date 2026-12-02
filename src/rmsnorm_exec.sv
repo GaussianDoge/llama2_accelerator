@@ -1,34 +1,35 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // Load the vector and gains from BRAM, run RMSNorm, and store the result.
 module rmsnorm_exec (
     input  logic clk, rst, start,
-    input  logic [10:0] src_base, dest_base,
+    input  logic [`LLAMA_ACT_AW-1:0] src_base, dest_base,
     input  logic [7:0] gain_id,
     input  logic [2:0] layer,
     output logic busy, done,
 
     output logic act_read_enable,
-    output logic [10:0] act_read_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_read_addr,
     input  logic signed [31:0] act_read_data,
     output logic const_read_enable,
-    output logic [12:0] const_read_addr,
+    output logic [`LLAMA_CONST_AW-1:0] const_read_addr,
     input  logic signed [15:0] const_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data
 );
     typedef enum logic [2:0] {IDLE, LOAD, START_NORM, WAIT_NORM, STORE} state_t;
     state_t state;
 
-    logic [10:0] source, dest;
-    logic [12:0] gain_base, gain_start;
-    wire [12:0] layer_offset = {4'd0, layer, 6'd0};
+    logic [`LLAMA_ACT_AW-1:0] source, dest;
+    logic [`LLAMA_CONST_AW-1:0] gain_base, gain_start;
+    wire [`LLAMA_CONST_AW-1:0] layer_offset = `LLAMA_CONST_AW'({layer, 6'd0});
     always_comb begin
         case (gain_id)
-            8'h21:   gain_start = 13'd3512 + layer_offset;
-            8'h26:   gain_start = 13'd3832 + layer_offset;
-            default: gain_start = 13'd4152;
+            8'h21:   gain_start = `LLAMA_CONST_AW'(3512) + layer_offset;
+            8'h26:   gain_start = `LLAMA_CONST_AW'(3832) + layer_offset;
+            default: gain_start = `LLAMA_CONST_AW'(4152);
         endcase
     end
 
@@ -45,11 +46,11 @@ module rmsnorm_exec (
 
     assign busy = state != IDLE;
     assign act_read_enable = !rst && state == LOAD && !read_index[6];
-    assign act_read_addr = source + 11'(read_index[5:0]);
+    assign act_read_addr = source + `LLAMA_ACT_AW'(read_index[5:0]);
     assign const_read_enable = act_read_enable;
-    assign const_read_addr = gain_base + 13'(read_index[5:0]);
+    assign const_read_addr = gain_base + `LLAMA_CONST_AW'(read_index[5:0]);
     assign act_write_enable = !rst && state == STORE;
-    assign act_write_addr = dest + 11'(write_index);
+    assign act_write_addr = dest + `LLAMA_ACT_AW'(write_index);
     assign act_write_data = out[write_index];
 
     rmsnorm_layer u_layer (

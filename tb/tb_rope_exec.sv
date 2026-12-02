@@ -1,16 +1,17 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module tb_rope_exec;
-    localparam int COS_BASE = 4216, SIN_BASE = 4472;
+    localparam int COS_BASE = `LLAMA_ROPE_COS_BASE, SIN_BASE = `LLAMA_ROPE_SIN_BASE;
     logic clk = 0, rst = 1, start = 0, busy, done;
-    logic [10:0] src_base, dest_base, act_read_addr, act_write_addr;
-    logic [5:0] pos;
+    logic [`LLAMA_ACT_AW-1:0] src_base, dest_base, act_read_addr, act_write_addr;
+    logic [`LLAMA_POS_WIDTH-1:0] pos;
     logic is_key, act_read_enable, const_read_enable, act_write_enable;
-    logic [12:0] const_read_addr;
+    logic [`LLAMA_CONST_AW-1:0] const_read_addr;
     logic signed [31:0] act_read_data;
     logic signed [15:0] const_read_data;
-    logic [31:0] act_write_data, act_mem[2048], expected[64];
-    logic signed [15:0] const_mem[4728];
+    logic [31:0] act_write_data, act_mem[`LLAMA_ACT_DEPTH], expected[64];
+    logic signed [15:0] const_mem[`LLAMA_CONST_DEPTH];
     int reads, const_reads, writes, length, source, dest, position;
 
     always #5 clk = ~clk;
@@ -18,14 +19,14 @@ module tb_rope_exec;
 
     always @(posedge clk) begin
         if (act_read_enable) begin
-            if (reads >= length || act_read_addr !== 11'(source + reads))
+            if (reads >= length || act_read_addr !== `LLAMA_ACT_AW'(source + reads))
                 $fatal(1, "Unexpected activation read at %0d", act_read_addr);
             act_read_data <= act_mem[act_read_addr];
             reads++;
         end
         if (const_read_enable) begin
             if (const_reads >= 8 || const_read_addr !==
-                13'((const_reads < 4 ? COS_BASE : SIN_BASE) + 4*position + const_reads%4))
+                `LLAMA_CONST_AW'((const_reads < 4 ? COS_BASE : SIN_BASE) + 4*position + const_reads%4))
                 $fatal(1, "Unexpected coefficient read at %0d", const_read_addr);
             const_read_data <= const_mem[const_read_addr];
             const_reads++;
@@ -33,7 +34,7 @@ module tb_rope_exec;
         if (act_write_enable) begin
             if (reads != length || const_reads != 8 || writes >= length)
                 $fatal(1, "Unexpected write after %0d activation reads", reads);
-            if (act_write_addr !== 11'(dest + writes) || act_write_data !== expected[writes])
+            if (act_write_addr !== `LLAMA_ACT_AW'(dest + writes) || act_write_data !== expected[writes])
                 $fatal(1, "pos %0d, length %0d, lane %0d: got %h expected %h",
                        position, length, writes, act_write_data, expected[writes]);
             act_mem[act_write_addr] <= act_write_data;
@@ -88,9 +89,9 @@ module tb_rope_exec;
             expected[i+1] = round_saturate(x*s + y*c);
         end
         {reads, const_reads, writes} = '0;
-        pos = 6'(position);
-        src_base = 11'(source);
-        dest_base = 11'(dest);
+        pos = `LLAMA_POS_WIDTH'(position);
+        src_base = `LLAMA_ACT_AW'(source);
+        dest_base = `LLAMA_ACT_AW'(dest);
         is_key = key;
         start = 1;
         @(negedge clk);
@@ -107,11 +108,12 @@ module tb_rope_exec;
     initial begin
         repeat (2) @(negedge clk);
         rst = 0;
-        for (int p = 0; p < 64; p++) begin
+        for (int p = 0; p < `LLAMA_CONTEXT_LENGTH; p++) begin
             check_vector(p, 1'b0, p[0]);
             check_vector(p, 1'b1, !p[0]);
         end
-        $display("PASS: 6144 Q/K RoPE words across 64 positions, with rounding, saturation, and in-place writes");
+        $display("PASS: Q/K RoPE across %0d positions, with rounding, saturation, and in-place writes",
+                 `LLAMA_CONTEXT_LENGTH);
         $finish;
     end
 

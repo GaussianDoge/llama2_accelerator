@@ -1,11 +1,13 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // AXI4-Lite slave wrapper around accelerator_top.sv for PYNQ-Z2 (Zynq-7020 M_AXI_GP0).
 //
 // Register map (32-bit word-aligned byte offsets):
 //   0x00 CTRL         (W)     : [0] START (1-cycle pulse), [1] SAMPLE_ON_ARM,
 //                               [2] SOFT_RST (1 = hold accelerator in reset)
-//   0x04 CONFIG       (R/W)   : [6:0] PROMPT_LEN (1..64), [14:8] MAX_NEW (0..127)
+//   0x04 CONFIG       (R/W)   : [7:0] prompt length low, [15:8] max new low
+//                              [17:16] prompt length high, [19:18] max new high
 //   0x08 STATUS       (R/W1C) : [0] BUSY, [1] DONE_STICKY (W1C), [2] ERROR,
 //                               [3] START_READY, [4] PROMPT_READY,
 //                               [5] OUT_VALID, [6] SAMPLE_REQUEST
@@ -64,7 +66,7 @@ module axi_lite_accel #(
     output logic [7:0]                ext_exec_a,
     output logic [7:0]                ext_exec_b,
     output logic [2:0]                ext_exec_layer,
-    output logic [5:0]                ext_exec_pos,
+    output logic [`LLAMA_POS_WIDTH-1:0] ext_exec_pos,
     output logic [8:0]                ext_exec_token,
     input  logic [8:0]                ext_exec_selected_token
 );
@@ -77,14 +79,14 @@ module axi_lite_accel #(
     localparam logic [2:0] REG_LOGIT_ADDR   = 3'd6;  // 0x18
     localparam logic [2:0] REG_LOGIT_DATA   = 3'd7;  // 0x1C
 
-    localparam logic [10:0] LOGITS_BASE_WORD = 11'd768;
+    localparam logic [`LLAMA_ACT_AW-1:0] LOGITS_BASE_WORD = 768;
 
     // Accelerator control / status wires
     logic       soft_rst;
     wire        accel_rst = !s_axi_aresetn || soft_rst;
 
     logic       start_valid, start_ready;
-    logic [6:0] prompt_len, max_new;
+    logic [`LLAMA_COUNT_WIDTH-1:0] prompt_len, max_new;
     logic       sample_on_arm;
     logic       prompt_ready, prompt_valid;
     logic [8:0] prompt_token;
@@ -124,8 +126,8 @@ module axi_lite_accel #(
             soft_rst       <= 1'b0;
             start_valid    <= 1'b0;
             sample_on_arm  <= 1'b0;
-            prompt_len     <= 7'd1;
-            max_new        <= 7'd8;
+            prompt_len     <= `LLAMA_COUNT_WIDTH'(1);
+            max_new        <= `LLAMA_COUNT_WIDTH'(8);
             prompt_valid   <= 1'b0;
             prompt_token   <= 9'd0;
             sample_valid   <= 1'b0;
@@ -176,8 +178,12 @@ module axi_lite_accel #(
                         end
                     end
                     REG_CONFIG: begin
-                        if (s_axi_wstrb[0]) prompt_len <= s_axi_wdata[6:0];
-                        if (s_axi_wstrb[1]) max_new    <= s_axi_wdata[14:8];
+                        if (s_axi_wstrb[0]) prompt_len[7:0] <= s_axi_wdata[7:0];
+                        if (s_axi_wstrb[1]) max_new[7:0] <= s_axi_wdata[15:8];
+                        if (s_axi_wstrb[2]) begin
+                            prompt_len[9:8] <= s_axi_wdata[17:16];
+                            max_new[9:8] <= s_axi_wdata[19:18];
+                        end
                     end
                     REG_STATUS: begin
                         if (s_axi_wstrb[0] && s_axi_wdata[1])
@@ -204,7 +210,8 @@ module axi_lite_accel #(
                 s_axi_rvalid <= 1'b1;
                 case (rd_reg)
                     REG_CTRL:         s_axi_rdata <= {29'd0, soft_rst, sample_on_arm, 1'b0};
-                    REG_CONFIG:       s_axi_rdata <= {17'd0, max_new, 1'b0, prompt_len};
+                    REG_CONFIG:       s_axi_rdata <= {12'd0, max_new[9:8], prompt_len[9:8],
+                                                      max_new[7:0], prompt_len[7:0]};
                     REG_STATUS:       s_axi_rdata <= {25'd0, sample_request, out_valid, prompt_ready,
                                                       start_ready, error, done_sticky, busy};
                     REG_OUT_TOKEN:    s_axi_rdata <= {out_valid, 22'd0, out_token};
@@ -258,7 +265,7 @@ module axi_lite_accel #(
         .ext_exec_token          (ext_exec_token),
         .ext_exec_selected_token (ext_exec_selected_token),
         .ext_act_read_enable     (logit_rd_en),
-        .ext_act_read_addr       (LOGITS_BASE_WORD + {2'b00, logit_addr_reg}),
+        .ext_act_read_addr       (LOGITS_BASE_WORD + `LLAMA_ACT_AW'(logit_addr_reg)),
         .ext_act_read_data       (ext_act_read_data),
         .ext_act_write_enable    (1'b0),
         .ext_act_write_addr      ('0),

@@ -2,7 +2,8 @@ from pathlib import Path
 import struct
 import numpy as np
 
-data = Path("llama2/stories260K.bin").read_bytes()
+root = Path(__file__).resolve().parent
+data = (root / "stories260K.bin").read_bytes()
 
 dim, hidden, layers, heads, kv_heads, signed_vocab, seq_len = \
     struct.unpack_from("<7i", data, 0)
@@ -46,10 +47,10 @@ else:
 assert offset == len(data)
 import json
 
-out_dir = Path("weights_export")
+out_dir = root / "weights_export"
 out_dir.mkdir(exist_ok=True)
 
-context_tokens = min(64, seq_len)
+context_tokens = seq_len
 kv_cache_bytes = 2 * layers * context_tokens * kv_dim  # K and V, one byte each
 
 # Export the original FP32 tensors. Store the tied table once.

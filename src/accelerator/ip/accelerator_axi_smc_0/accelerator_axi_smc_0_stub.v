@@ -2,10 +2,10 @@
 // Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
 // --------------------------------------------------------------------------------
 // Tool Version: Vivado v.2025.1 (win64) Build 6140274 Thu May 22 00:12:29 MDT 2025
-// Date        : Mon Nov 30 05:50:58 2026
+// Date        : Wed Dec  2 03:46:57 2026
 // Host        : Benevolence running 64-bit major release  (build 9200)
-// Command     : write_verilog -force -mode synth_stub -rename_top accelerator_axi_smc_0 -prefix
-//               accelerator_axi_smc_0_ accelerator_axi_smc_0_stub.v
+// Command     : write_verilog -force -mode synth_stub
+//               e:/AppleShare/CS152B/llama2_accelerator/src/accelerator/ip/accelerator_axi_smc_0/accelerator_axi_smc_0_stub.v
 // Design      : accelerator_axi_smc_0
 // Purpose     : Stub declaration of top-level module interface
 // Device      : xc7z020clg400-1

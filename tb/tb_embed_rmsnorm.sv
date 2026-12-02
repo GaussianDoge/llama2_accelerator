@@ -1,4 +1,5 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // Run from the project root with the Stories260K INT8 export.
 // Check layer-0 projections, KV cache writes, and attention at position zero.
@@ -8,8 +9,9 @@ module tb_embed_rmsnorm #(
     parameter SWIGLU_LUT_FILE = "src/swiglu_lut.mem"
 );
     localparam int EMB = 0, WQ = 33792, WK = 38016, WV = 40128, WO = 42240, ATTN_GAIN = 266352;
-    localparam int ROPE_COS = 267760, ROPE_SIN = 268272;
-    logic [7:0] model_bytes [0:268783];
+    localparam int ROPE_COS = 267760, ROPE_SIN = ROPE_COS + 8*`LLAMA_CONTEXT_LENGTH;
+    localparam int MODEL_BYTES = ROPE_SIN + 8*`LLAMA_CONTEXT_LENGTH;
+    logic [7:0] model_bytes [0:MODEL_BYTES-1];
     int x[64], norm[64], packed_norm[64];
     int shift;
 
@@ -18,15 +20,17 @@ module tb_embed_rmsnorm #(
     logic [8:0] token;
     logic [7:0] ext_pc, ext_op;
     logic read_en = 0, weight_we = 0, const_we = 0;
-    logic [10:0] read_addr;
+    logic [`LLAMA_ACT_AW-1:0] read_addr;
     logic [31:0] read_data;
-    logic [12:0] weight_addr, const_addr;
+    logic [12:0] weight_addr;
+    logic [`LLAMA_CONST_AW-1:0] const_addr;
     logic [511:0] weight_data;
     logic [15:0] const_data;
     always #5 clk = ~clk;
 
     accelerator_top #(.PROG_INIT_FILE(PROGRAM_FILE), .SWIGLU_LUT_FILE(SWIGLU_LUT_FILE)) dut (
-        .clk, .rst, .start_valid, .start_ready, .prompt_len(7'd1), .max_new(7'd1),
+        .clk, .rst, .start_valid, .start_ready, .prompt_len(`LLAMA_COUNT_WIDTH'(1)),
+        .max_new(`LLAMA_COUNT_WIDTH'(1)),
         .sample_on_arm(1'b0), .prompt_ready, .prompt_valid, .prompt_token(token),
         .out_valid(), .out_ready(1'b1), .out_token(), .busy(), .done(), .error(),
         .sample_request(), .sample_valid(1'b0), .sample_token(9'd0),
@@ -169,7 +173,7 @@ module tb_embed_rmsnorm #(
         check_cached_vector(192, 1'b0);
         check_cached_vector(224, 1'b1);
         for (int h = 0; h < 8; h++) begin
-            check_word(1280+64*h, 32'h0000_8000);
+            check_word(`LLAMA_ATT_BASE + `LLAMA_CONTEXT_LENGTH*h, 32'h0000_8000);
             for (int lane = 0; lane < 8; lane++)
                 check_word(256+8*h+lane, int'($signed(dut.u_main_mem.v_cache.words[8*(h/2)+lane]))
                                        <<< dut.u_main_mem.v_shift_mem[0][4:0]);
@@ -178,7 +182,7 @@ module tb_embed_rmsnorm #(
 
     initial begin
         $readmemh(MODEL_FILE, model_bytes);
-        if ($isunknown(model_bytes[268783])) $fatal(1, "Missing Stories260K INT8 export: %s", MODEL_FILE);
+        if ($isunknown(model_bytes[MODEL_BYTES-1])) $fatal(1, "Missing Stories260K INT8 export: %s", MODEL_FILE);
         @(negedge clk);
         // Stop before the residual changes X. SELECT waits on the extension port.
         dut.u_imem.words[12] = 32'h0c0c0b00;
@@ -194,10 +198,10 @@ module tb_embed_rmsnorm #(
             @(negedge clk);
         end
         for (int i = 0; i < 4; i++) begin
-            const_addr = 4216+i;
+            const_addr = `LLAMA_ROPE_COS_BASE+i;
             const_data = word_at(ROPE_COS+2*i);
             @(negedge clk);
-            const_addr = 4472+i;
+            const_addr = `LLAMA_ROPE_SIN_BASE+i;
             const_data = word_at(ROPE_SIN+2*i);
             @(negedge clk);
         end

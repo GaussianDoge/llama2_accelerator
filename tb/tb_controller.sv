@@ -1,4 +1,5 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     localparam int WORDS = 24;
@@ -6,7 +7,7 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     always #5 clk = ~clk;
 
     logic start_valid = 0, start_ready, sample_on_arm = 0;
-    logic [6:0] prompt_len = 0, max_new = 0;
+    logic [`LLAMA_COUNT_WIDTH-1:0] prompt_len = 0, max_new = 0;
     logic prompt_ready, prompt_valid = 0, out_valid, out_ready = 0;
     logic [8:0] prompt_token = 0, out_token;
     logic busy, done, error, inst_read_enable;
@@ -15,7 +16,7 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     logic exec_valid, exec_ready = 0, exec_done = 0;
     logic [7:0] exec_pc, exec_op, exec_d, exec_a, exec_b;
     logic [2:0] exec_layer;
-    logic [5:0] exec_pos;
+    logic [`LLAMA_POS_WIDTH-1:0] exec_pos;
     logic [8:0] exec_token, exec_selected_token = 0;
     logic [15:0] exec_m, exec_n, exec_k;
     logic [31:0] exec_b_base;
@@ -36,8 +37,9 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     );
 
     // Check each clock, including cycles inside prompt, output and execution stalls.
-    wire [137:0] cmd = {exec_pc, exec_op, exec_d, exec_a, exec_b, exec_layer,
-                        exec_pos, exec_token, exec_m, exec_n, exec_k, exec_b_base};
+    localparam int CMD_WIDTH = 5*8 + 3 + `LLAMA_POS_WIDTH + 9 + 3*16 + 32;
+    wire [CMD_WIDTH-1:0] cmd = {exec_pc, exec_op, exec_d, exec_a, exec_b, exec_layer,
+                                exec_pos, exec_token, exec_m, exec_n, exec_k, exec_b_base};
     logic [$bits(cmd)-1:0] saved_cmd;
     logic [8:0] saved_out;
     bit cmd_stalled, out_stalled, outstanding;
@@ -78,8 +80,8 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     task automatic start_job(input int length, limit, input bit host = 0);
         if (!start_ready || busy) $fatal(1, "Expected an idle controller");
         start_valid = 1;
-        prompt_len = 7'(length);
-        max_new = 7'(limit);
+        prompt_len = `LLAMA_COUNT_WIDTH'(length);
+        max_new = `LLAMA_COUNT_WIDTH'(limit);
         sample_on_arm = host;
         @(negedge clk);
         start_valid = 0;
@@ -160,7 +162,7 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
             @(negedge clk);
         end
         if ({exec_op,exec_d,exec_a,exec_b} !== EXPECTED[pc] || exec_pc !== 8'(pc) ||
-            exec_layer !== 3'(layer) || exec_pos !== 6'(pos) || exec_token !== 9'(id))
+            exec_layer !== 3'(layer) || exec_pos !== `LLAMA_POS_WIDTH'(pos) || exec_token !== 9'(id))
             $fatal(1, "Expected PC/layer/pos/id %0d/%0d/%0d/%0d, saw %0d/%0d/%0d/%0d",
                    pc, layer, pos, id, exec_pc, exec_layer, exec_pos, exec_token);
         if (exec_op == 3) check_matrix(layer);
@@ -246,18 +248,29 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
         check_finish();
 
         before_outputs = output_count;
-        start_job(64,127);
-        for (int pos=0; pos<64; pos++) begin
+        start_job(`LLAMA_CONTEXT_LENGTH, `LLAMA_CONTEXT_LENGTH);
+        for (int pos = 0; pos < `LLAMA_CONTEXT_LENGTH; pos++) begin
             send_prompt(511-pos);
-            token_pass(pos,511-pos,pos==63,73);
+            token_pass(pos, 511-pos, pos == `LLAMA_CONTEXT_LENGTH-1, 73);
         end
         take_output(73);
         check_finish();
         if (output_count != before_outputs+1) $fatal(1, "Wrong count at context limit");
 
+        before_outputs = output_count;
+        start_job(1, `LLAMA_CONTEXT_LENGTH);
+        send_prompt(1);
+        for (int pos = 0; pos < `LLAMA_CONTEXT_LENGTH; pos++) begin
+            token_pass(pos, pos == 0 ? 1 : 73, 1, 73);
+            take_output(73);
+        end
+        check_finish();
+        if (output_count != before_outputs + `LLAMA_CONTEXT_LENGTH)
+            $fatal(1, "Wrong output count for a full generation budget");
+
         start_job(0,1);
         check_finish(1);
-        start_job(65,1);
+        start_job(`LLAMA_CONTEXT_LENGTH+1,1);
         check_finish(1);
 
         start_job(1,2);
@@ -284,7 +297,7 @@ module tb_controller #(parameter ROM_FILE = "isa/forward.mem");
     end
 
     initial begin
-        #1000000;
+        #10000000;
         $fatal(1, "Controller timed out at PC %0d, layer %0d, pos %0d", exec_pc, exec_layer, exec_pos);
     end
 endmodule

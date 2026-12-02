@@ -1,4 +1,5 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // Stream A[i], B[i] from the activation bank for ADD or SWIGLU.
 module elementwise_exec #(
@@ -6,18 +7,18 @@ module elementwise_exec #(
 ) (
     input  logic clk, rst, start,
     input  logic use_swiglu,
-    input  logic [10:0] a_base, b_base, dest_base,
+    input  logic [`LLAMA_ACT_AW-1:0] a_base, b_base, dest_base,
     output logic busy, done,
 
     output logic act_read_enable,
-    output logic [10:0] act_read_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_read_addr,
     input  logic [31:0] act_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data
 );
     logic swiglu_mode;
-    logic [10:0] a_word_base, b_word_base, dest_word_base;
+    logic [`LLAMA_ACT_AW-1:0] a_word_base, b_word_base, dest_word_base;
     logic [8:0] read_index, read_limit;
     logic [7:0] write_index, last_index;
     logic read_valid, read_b, operands_valid;
@@ -35,9 +36,10 @@ module elementwise_exec #(
     endfunction
 
     assign act_read_enable = !rst && busy && read_index != read_limit;
-    assign act_read_addr = (read_index[0] ? b_word_base : a_word_base) + 11'(read_index[8:1]);
+    assign act_read_addr = (read_index[0] ? b_word_base : a_word_base) +
+                           `LLAMA_ACT_AW'(read_index[8:1]);
     assign act_write_enable = !rst && (add_out_valid || swiglu_out_valid);
-    assign act_write_addr = dest_word_base + 11'(write_index);
+    assign act_write_addr = dest_word_base + `LLAMA_ACT_AW'(write_index);
     assign act_write_data = swiglu_mode ? swiglu_result : add_result;
 
     swiglu #(.LUT_FILE(SWIGLU_LUT_FILE)) u_swiglu (

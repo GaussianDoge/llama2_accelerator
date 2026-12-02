@@ -31,7 +31,8 @@ from typing import Iterator
 
 # AXI4-Lite register byte offsets (must match axi_lite_accel.sv)
 REG_CTRL         = 0x00  # [0] START, [1] SAMPLE_ON_ARM, [2] SOFT_RST
-REG_CONFIG       = 0x04  # [6:0] PROMPT_LEN, [14:8] MAX_NEW
+REG_CONFIG       = 0x04  # Low bytes [7:0] PROMPT_LEN, [15:8] MAX_NEW
+                         # High bits [17:16] PROMPT_LEN, [19:18] MAX_NEW
 REG_STATUS       = 0x08  # [0] BUSY, [1] DONE_STICKY, [2] ERROR, [3] START_READY,
                          # [4] PROMPT_READY, [5] OUT_VALID, [6] SAMPLE_REQUEST
 REG_PROMPT_TOKEN = 0x0C  # [8:0] prompt token ID
@@ -49,7 +50,7 @@ STATUS_OUT_VALID      = 1 << 5
 STATUS_SAMPLE_REQUEST = 1 << 6
 
 BOS_ID = 1
-MAX_CONTEXT = 64
+MAX_CONTEXT = 512
 VOCAB_SIZE = 512
 
 
@@ -199,8 +200,8 @@ class MockMMIO:
                     self.prompts.clear()
                     self.outputs.clear()
         elif offset == REG_CONFIG:
-            self.prompt_len = value & 0x7F
-            self.max_new = (value >> 8) & 0x7F
+            self.prompt_len = (value & 0xFF) | ((value >> 8) & 0x300)
+            self.max_new = ((value >> 8) & 0xFF) | ((value >> 10) & 0x300)
         elif offset == REG_STATUS:
             if value & STATUS_DONE:
                 self.done = False
@@ -272,17 +273,20 @@ class AcceleratorDriver:
         temperature: float = 0.0,
         topp: float = 0.9,
     ) -> Iterator[int]:
-        if not (1 <= len(prompt_tokens) <= MAX_CONTEXT):
-            raise ValueError(f"Prompt length must be 1..{MAX_CONTEXT}, got {len(prompt_tokens)}")
-        if not (0 <= max_new <= 127):
-            raise ValueError(f"max_new must be 0..127, got {max_new}")
+        prompt_len = len(prompt_tokens)
+        if not (1 <= prompt_len <= MAX_CONTEXT):
+            raise ValueError(f"Prompt length must be 1..{MAX_CONTEXT}, got {prompt_len}")
+        if not (0 <= max_new <= MAX_CONTEXT):
+            raise ValueError(f"max_new must be 0..{MAX_CONTEXT}, got {max_new}")
 
         deadline = time.monotonic() + self.timeout_s
         while not (self.mmio.read(REG_STATUS) & STATUS_START_READY):
             if time.monotonic() > deadline:
                 raise TimeoutError("Timed out waiting for accelerator start_ready")
 
-        self.mmio.write(REG_CONFIG, ((max_new & 0x7F) << 8) | (len(prompt_tokens) & 0x7F))
+        config = (prompt_len & 0xFF) | ((max_new & 0xFF) << 8)
+        config |= ((prompt_len & 0x300) << 8) | ((max_new & 0x300) << 10)
+        self.mmio.write(REG_CONFIG, config)
         ctrl = 1 | ((1 << 1) if sample_on_arm else 0)
         self.mmio.write(REG_CTRL, ctrl)
 
@@ -376,7 +380,7 @@ def main() -> None:
     p.add_argument("--ip", type=str, default="axi_lite_accel_0", help="AXI IP block name in Overlay")
     p.add_argument("--tokenizer", type=Path, default=Path("tok512.bin"), help="Path to tok512.bin")
     p.add_argument("--prompt", type=str, default="", help="Input prompt text")
-    p.add_argument("--max-new", type=int, default=32, help="Maximum tokens to generate (0..127)")
+    p.add_argument("--max-new", type=int, default=32, help=f"Maximum new tokens (0..{MAX_CONTEXT})")
     p.add_argument("--sample-on-arm", action="store_true", help="Sample logits on ARM instead of FPGA greedy")
     p.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature (with --sample-on-arm)")
     p.add_argument("--topp", type=float, default=0.9, help="Nucleus top-p (with --sample-on-arm)")

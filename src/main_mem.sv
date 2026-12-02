@@ -1,9 +1,10 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // Unified on-chip memory subsystem for the Stories260K PYNQ-Z2 accelerator.
 //
-// Memory banks (Zynq-7020 BRAM-optimized: ~71.5 physical BRAM36 tiles):
-//   - act_mem     : 2048 x 32-bit Q16.16 activation / score / logit scratchpad
+// Memory banks:
+//   - act_mem     : 5376 x 32-bit Q16.16 activation / score / logit scratchpad
 //                   (1-cycle synchronous read, compatible with softmax.sv).
 //   - a_mem       : 32 x 512-bit packed INT8 activation tile bank in distributed
 //                   RAM with a 2-cycle registered read matching b_mem timing.
@@ -13,11 +14,11 @@
 //                   (addresses 4096..4111, 1,024 bytes, 0 BRAM, 2-cycle registered
 //                   read matching b_mem_main latency).
 //   - c_mem       : 512 x 32-bit raw INT32 MATMUL accumulator scratchpad.
-//   - const_mem   : 4728 x 16-bit scales, norm gains, and RoPE tables (9,456 bytes).
-//   - k_cache     : 10240 x 8-bit INT8 key cache  ([5, 64, 4, 8]).
-//   - v_cache     : 10240 x 8-bit INT8 value cache ([5, 64, 4, 8]).
-//   - k_shift     : 320 x 8-bit key packing shifts   ([5, 64], distributed RAM).
-//   - v_shift     : 320 x 8-bit value packing shifts ([5, 64], distributed RAM).
+//   - const_mem   : 8312 x 16-bit scales, norm gains, and RoPE tables.
+//   - k_cache     : 81920 x 8-bit INT8 key cache  ([5, 512, 4, 8]).
+//   - v_cache     : 81920 x 8-bit INT8 value cache ([5, 512, 4, 8]).
+//   - k_shift     : 2560 x 8-bit key packing shifts   ([5, 512], distributed RAM).
+//   - v_shift     : 2560 x 8-bit value packing shifts ([5, 512], distributed RAM).
 //
 // Activation bank word map (act_mem, 4-byte words):
 //   0x01 X      :    0 ..   63  (64)
@@ -30,7 +31,7 @@
 //   0x09 GATE   :  384 ..  555  (172)
 //   0x0A UP     :  560 ..  731  (172)
 //   0x0B LOGITS :  768 .. 1279  (512)
-//   0x06 ATT    : 1280 .. 1791  (8 heads x 64 words; head h at 1280 + 64*h)
+//   0x06 ATT    : 1280 .. 5375  (8 heads x 512 words; head h at 1280 + 512*h)
 //
 // Constants bank word map (const_mem, 16-bit words, canonical ISA order):
 //   EMB row scales   :    0 ..  511  (512 uint16)
@@ -38,21 +39,21 @@
 //   ATTN_GAIN [5,64] : 3512 .. 3831  (320 int16, Q4.12)
 //   FFN_GAIN  [5,64] : 3832 .. 4151  (320 int16, Q4.12)
 //   FINAL_GAIN [64]  : 4152 .. 4215  ( 64 int16, Q4.12)
-//   ROPE_COS [64,4]  : 4216 .. 4471  (256 int16, Q4.14)
-//   ROPE_SIN [64,4]  : 4472 .. 4727  (256 int16, Q4.14)
+//   ROPE_COS [512,4] : 4216 .. 6263  (2048 int16, Q4.14)
+//   ROPE_SIN [512,4] : 6264 .. 8311  (2048 int16, Q4.14)
 module main_mem #(
     parameter WEIGHT_INIT_FILE      = "",
     parameter WEIGHT_TAIL_INIT_FILE = "",
     parameter CONST_INIT_FILE       = "",
-    parameter int ACT_DEPTH         = 2048,
+    parameter int ACT_DEPTH         = `LLAMA_ACT_DEPTH,
     parameter int A_DEPTH           = 32,
     parameter int B_MAIN_DEPTH      = 4096,
     parameter int B_TAIL_DEPTH      = 16,
     parameter int B_DEPTH           = B_MAIN_DEPTH + B_TAIL_DEPTH,
     parameter int C_DEPTH           = 512,
-    parameter int CONST_DEPTH       = 4728,
-    parameter int KV_DEPTH          = 10240,
-    parameter int SHIFT_DEPTH       = 320,
+    parameter int CONST_DEPTH       = `LLAMA_CONST_DEPTH,
+    parameter int KV_DEPTH          = `LLAMA_KV_DEPTH,
+    parameter int SHIFT_DEPTH       = `LLAMA_KV_SHIFT_DEPTH,
     localparam int ACT_AW           = $clog2(ACT_DEPTH),
     localparam int A_AW             = $clog2(A_DEPTH),
     localparam int B_AW             = $clog2(B_DEPTH),
@@ -136,7 +137,7 @@ module main_mem #(
     input  logic [SHIFT_AW-1:0]  v_shift_write_addr,
     input  logic [7:0]           v_shift_write_data
 );
-    // 1. Activation scratchpad BRAM (2 x BRAM36)
+    // 1. Activation scratchpad BRAM
     mem #(
         .DATA_WIDTH      (32),
         .DEPTH           (ACT_DEPTH),

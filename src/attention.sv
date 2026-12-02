@@ -1,25 +1,26 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // ATTN_SCORE for eight query heads and four KV heads, eight lanes per head.
 module attention (
     input  logic clk, rst, start,
-    input  logic [10:0] query_base, score_base,
+    input  logic [`LLAMA_ACT_AW-1:0] query_base, score_base,
     input  logic [2:0] layer,
-    input  logic [5:0] pos,
+    input  logic [`LLAMA_POS_WIDTH-1:0] pos,
     output logic busy, done,
 
     output logic act_read_enable,
-    output logic [10:0] act_read_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_read_addr,
     input  logic [31:0] act_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data,
 
     output logic k_read_enable,
-    output logic [13:0] k_read_addr,
+    output logic [`LLAMA_KV_AW-1:0] k_read_addr,
     input  logic [7:0] k_read_data,
     output logic k_shift_read_enable,
-    output logic [8:0] k_shift_read_addr,
+    output logic [`LLAMA_KV_SHIFT_AW-1:0] k_shift_read_addr,
     input  logic [7:0] k_shift_read_data
 );
     `include "activation_quantize.svh"
@@ -27,9 +28,9 @@ module attention (
     typedef enum logic [2:0] {IDLE, SCAN_Q, CHOOSE_SHIFT, PACK_Q, DOT_K, SCALE} state_t;
     state_t state;
 
-    logic [10:0] q_base, att_base;
+    logic [`LLAMA_ACT_AW-1:0] q_base, att_base;
     logic [2:0] cache_layer;
-    logic [5:0] last_pos, time_index;
+    logic [`LLAMA_POS_WIDTH-1:0] last_pos, time_index;
     logic [1:0] kv_head;
     wire last_time = time_index == last_pos;
     wire last_pair = last_time && (&kv_head);
@@ -82,13 +83,13 @@ module attention (
 
     assign busy = state != IDLE;
     assign act_read_enable = !rst && (state == SCAN_Q || state == PACK_Q) && !q_index[6];
-    assign act_read_addr = q_base + 11'(q_index[5:0]);
+    assign act_read_addr = q_base + `LLAMA_ACT_AW'(q_index[5:0]);
     assign k_read_enable = !rst && state == DOT_K && !k_index[3];
     assign k_read_addr = {cache_layer, time_index, kv_head, k_index[2:0]};
     assign k_shift_read_enable = k_read_enable && k_index[2:0] == '0;
     assign k_shift_read_addr = {cache_layer, time_index};
     assign act_write_enable = !rst && score_valid;
-    assign act_write_addr = att_base + 11'({kv_head, score_side, time_index});
+    assign act_write_addr = att_base + `LLAMA_ACT_AW'({kv_head, score_side, time_index});
     assign act_write_data = {16'd0, score};
 
     for (genvar side = 0; side < 2; side++) begin : g_query_head

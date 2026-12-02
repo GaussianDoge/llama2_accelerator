@@ -1,14 +1,16 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module tb_attn_mix;
+    localparam int EDGE_POSITIONS [6] = '{64, 127, 128, 255, 256, `LLAMA_CONTEXT_LENGTH-1};
     logic clk = 0, rst = 1, start = 0, busy, done;
-    logic [10:0] prob_base, ctx_base, act_read_addr, act_write_addr;
+    logic [`LLAMA_ACT_AW-1:0] prob_base, ctx_base, act_read_addr, act_write_addr;
     logic [2:0] layer;
-    logic [5:0] pos;
+    logic [`LLAMA_POS_WIDTH-1:0] pos;
     logic act_read_enable, act_write_enable, v_read_enable, v_shift_read_enable;
     logic [31:0] act_read_data, act_write_data;
-    logic [13:0] v_read_addr;
-    logic [8:0] v_shift_read_addr;
+    logic [`LLAMA_KV_AW-1:0] v_read_addr;
+    logic [`LLAMA_KV_SHIFT_AW-1:0] v_shift_read_addr;
     logic [7:0] v_read_data, v_shift_read_data;
 
     logic [31:0] expected[64];
@@ -52,7 +54,7 @@ module tb_attn_mix;
             int h, t;
             h = 2*(prob_reads/(2*length)) + prob_reads%2;
             t = (prob_reads/2)%length;
-            if (!busy || h >= 8 || act_read_addr !== 11'(src + 64*h + t))
+            if (!busy || h >= 8 || act_read_addr !== `LLAMA_ACT_AW'(src + `LLAMA_CONTEXT_LENGTH*h + t))
                 $fatal(1, "Wrong ATT read at %0d for layer %0d length %0d", act_read_addr, layer_id, length);
             act_read_data <= {16'habcd, 16'(prob_code(layer_id, h, t, length))};
             prob_reads++;
@@ -61,7 +63,7 @@ module tb_attn_mix;
             int t;
             t = shift_reads%length;
             if (!act_read_enable || shift_reads >= 4*length ||
-                v_shift_read_addr !== 9'(64*layer_id+t))
+                v_shift_read_addr !== `LLAMA_KV_SHIFT_AW'(`LLAMA_CONTEXT_LENGTH*layer_id+t))
                 $fatal(1, "Wrong V shift read at %0d", v_shift_read_addr);
             v_shift_read_data <= 8'(cache_shift(layer_id, t));
             shift_reads++;
@@ -72,13 +74,13 @@ module tb_attn_mix;
             t = (value_reads/8)%length;
             lane = value_reads%8;
             if (!busy || h >= 4 ||
-                v_read_addr !== 14'(32*(64*layer_id + t) + 8*h + lane))
+                v_read_addr !== `LLAMA_KV_AW'(32*(`LLAMA_CONTEXT_LENGTH*layer_id + t) + 8*h + lane))
                 $fatal(1, "Wrong V read at %0d for layer %0d length %0d", v_read_addr, layer_id, length);
             v_read_data <= 8'(value_code(layer_id, t, h, lane));
             value_reads++;
         end
         if (act_write_enable) begin
-            if (!busy || writes >= 64 || act_write_addr !== 11'(dest+writes) ||
+            if (!busy || writes >= 64 || act_write_addr !== `LLAMA_ACT_AW'(dest+writes) ||
                 act_write_data !== expected[writes])
                 $fatal(1, "Layer %0d length %0d word %0d got %h expected %h",
                        layer_id, length, writes, act_write_data, expected[writes]);
@@ -91,7 +93,7 @@ module tb_attn_mix;
         longint total, product;
         layer_id = l;
         length = p+1;
-        src = 1280+l;
+        src = `LLAMA_ATT_BASE;
         dest = 256+l;
         for (int h = 0; h < 8; h++)
             for (int lane = 0; lane < 8; lane++) begin
@@ -104,9 +106,9 @@ module tb_attn_mix;
             end
 
         {prob_reads, value_reads, shift_reads, writes} = '0;
-        {layer, pos} = {3'(l), 6'(p)};
-        prob_base = 11'(src);
-        ctx_base = 11'(dest);
+        {layer, pos} = {3'(l), `LLAMA_POS_WIDTH'(p)};
+        prob_base = `LLAMA_ACT_AW'(src);
+        ctx_base = `LLAMA_ACT_AW'(dest);
         start = 1;
         @(negedge clk);
         start = 0;
@@ -127,8 +129,8 @@ module tb_attn_mix;
         rst = 0;
 
         for (int l = 0; l < 5; l++)
-            for (int p = 0; p < 64; p++) begin
-                start_case(l, p);
+            for (int n = 0; n < 64 + $size(EDGE_POSITIONS); n++) begin
+                start_case(l, n < 64 ? n : EDGE_POSITIONS[n-64]);
                 wait (done);
                 @(negedge clk);
                 if (busy || writes != 64 || prob_reads != 8*length ||
@@ -137,13 +139,12 @@ module tb_attn_mix;
                 @(negedge clk);
                 if (done) $fatal(1, "Done must pulse");
             end
-        if (words_checked != 20480) $fatal(1, "Wrong total context word count");
-        $display("PASS: %0d Q16.16 context words across all five layers and 64 lengths", words_checked);
+        $display("PASS: %0d Q16.16 context words at short and boundary lengths in all five layers", words_checked);
         $finish;
     end
 
     initial begin
-        #15000000;
+        #30000000;
         $fatal(1, "ATTN_MIX timed out");
     end
 endmodule

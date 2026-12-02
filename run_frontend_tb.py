@@ -62,7 +62,8 @@ def pack_model(run_dir: Path) -> None:
     for name in ("attention_norm", "ffn_norm", "final_norm", "rope_cos", "rope_sin"):
         constants.extend(tensor_bytes(tensors[name]))
 
-    if len(tiles) != 4112 or len(constants) != 2 * 4728:
+    const_words = 4216 + 8 * MAX_CONTEXT  # Four cosines and four sines per position.
+    if len(tiles) != 4112 or len(constants) != 2 * const_words:
         raise ValueError("Export does not match the weight and constant memories in main_mem.sv.")
     (run_dir / "weights_b_main.mem").write_text("".join(tiles[:4096]))
     (run_dir / "weights_b_tail.mem").write_text("".join(tiles[4096:]))
@@ -144,8 +145,8 @@ def main() -> None:
     parser.add_argument("--max-new", type=int, default=2)
     parser.add_argument("--vivado-dir", type=Path, help="Vivado installation directory")
     args = parser.parse_args()
-    if not 0 <= args.max_new <= 127:
-        parser.error("--max-new must be in 0..127")
+    if not 0 <= args.max_new <= MAX_CONTEXT:
+        parser.error(f"--max-new must be in 0..{MAX_CONTEXT}")
 
     vivado = args.vivado_dir or os.environ.get("XILINX_VIVADO")
     if not vivado:

@@ -1,8 +1,9 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // The CPU model uses the same AXI registers as frontend.py on the ARM.
 module tb_frontend;
-    localparam int MAX_CONTEXT = 64, VOCAB_SIZE = 512;
+    localparam int MAX_CONTEXT = `LLAMA_CONTEXT_LENGTH, VOCAB_SIZE = 512;
     localparam logic [8:0] BOS = 9'd1;
     localparam logic [5:0] CTRL         = 6'h00,
                            CONFIG       = 6'h04,
@@ -28,7 +29,7 @@ module tb_frontend;
     logic [7:0] ext_exec_pc, ext_exec_op;
 
     // prompt.mem holds [prompt length, maximum new tokens, prompt IDs, padding].
-    logic [8:0] prompt [0:MAX_CONTEXT+1];
+    logic [`LLAMA_COUNT_WIDTH-1:0] prompt [0:MAX_CONTEXT+1];
     always #5 s_axi_aclk = ~s_axi_aclk;
 
     axi_lite_accel #(
@@ -100,7 +101,7 @@ module tb_frontend;
     endtask
 
     initial begin : cpu
-        logic [31:0] status, data;
+        logic [31:0] status, data, config_word;
         logic [8:0] selected_token = '0;
         int prompt_len, max_new, context_limit, generated_file;
         int generated = 0;
@@ -109,7 +110,7 @@ module tb_frontend;
         prompt_len = int'(prompt[0]);
         max_new = int'(prompt[1]);
         if ($isunknown({prompt[0], prompt[1], prompt[2]}) ||
-            prompt_len < 1 || prompt_len > MAX_CONTEXT || max_new > 127 || prompt[2] != BOS)
+            prompt_len < 1 || prompt_len > MAX_CONTEXT || max_new > MAX_CONTEXT || prompt[2] != BOS)
             $fatal(1, "Invalid prompt.mem header or BOS token");
         generated_file = $fopen("generated.mem", "w");
         if (!generated_file) $fatal(1, "Could not open generated.mem");
@@ -117,7 +118,11 @@ module tb_frontend;
         repeat (3) @(negedge s_axi_aclk);
         s_axi_aresetn = 1;
         wait_status(START_READY);
-        write_reg(CONFIG, 32'(prompt_len | (max_new << 8)));
+        write_reg(CONFIG, 32'h000a_0000);  // A prompt and output count of 512.
+        read_reg(CONFIG, data);
+        if (data !== 32'h000a_0000) $fatal(1, "AXI CONFIG lost the high count bits");
+        config_word = {12'd0, max_new[9:8], prompt_len[9:8], max_new[7:0], prompt_len[7:0]};
+        write_reg(CONFIG, config_word);
         write_reg(CTRL, 32'h3);  // Start with CPU sampling enabled.
 
         for (int i = 0; i < prompt_len; i++) begin
@@ -153,7 +158,7 @@ module tb_frontend;
             $fatal(1, "Unhandled accelerator operation %h at PC %0d", ext_exec_op, ext_exec_pc);
 
     initial begin
-        #200_000_000;
+        #2_000_000_000;
         $fatal(1, "Timed out waiting for the accelerator");
     end
 endmodule

@@ -35,7 +35,7 @@ The PC counts **words**. Tensor descriptors hold **byte addresses**. The decoder
 
 ## Tensor IDs and model dimensions
 
-The checkpoint has width 64, FFN width 172, five layers, eight query heads, four KV heads, and vocabulary size 512. Its header permits 512 positions. The exported RoPE tables and current softmax configuration set this design's context to **64 input positions**.
+The checkpoint has width 64, FFN width 172, five layers, eight query heads, four KV heads, and vocabulary size 512. The design uses all **512 context positions** from the checkpoint.
 
 | IDs (hex) | Tensors in ID order | Logical shape |
 |---|---|---|
@@ -61,7 +61,7 @@ For example, **`0x03030222` means `MATMUL Q,NORM,WQ`**. The controller selects t
 2. **Issue the command.** Pack activation codes as a `1 × K` row in tile row zero and zero the seven spare rows. Both `a_base` and `b_base` are 64-byte aligned. `c_base` is 4-byte aligned and selects row-major INT32 accumulator scratch. Independent A and C banks can both start at byte zero. Hold `valid` until `ready` accepts the request, then wait for `done`.
 3. **Write the scaled result.** The wrapper converts each raw accumulator to the common activation format using the row scale. `MATMUL` retires after the last converted output is visible to the next instruction.
 
-A concrete B-bank layout puts `EMB` at byte zero, then stores `WQ, WK, WV, WO, W1, W3, W2` in order for each layer. Layer 0 WQ starts at `0x8000` and each layer occupies `0xB400` bytes including padding. The B bank uses 263,168 bytes. The exported row scales, norm gains, and RoPE tables occupy another 9,456 bytes. This layout needs a repacking step when creating the FPGA image. The existing byte-per-line `int8.mem` is the input to that step.
+A concrete B-bank layout puts `EMB` at byte zero, then stores `WQ, WK, WV, WO, W1, W3, W2` in order for each layer. Layer 0 WQ starts at `0x8000` and each layer occupies `0xB400` bytes including padding. The B bank uses 263,168 bytes. The exported row scales, norm gains, and RoPE tables occupy another 16,624 bytes. This layout needs a repacking step when creating the FPGA image. The existing byte-per-line `int8.mem` is the input to that step.
 
 ## Arithmetic at instruction boundaries
 
@@ -79,17 +79,24 @@ Use signed 32-bit activations and logits with 16 fractional bits. Their real val
 | `ATTN_SCORE` | Pack the 64-element Q once. For each 8-element dot, write signed 16-bit `round(dot × 11585 × 2^(sQ+sK-39))` into the low half of a score word. The constant is `round(2^15/√8)` and the result has eight fractional bits. |
 | `SOFTMAX` and `ATTN_MIX` | Treat the output as **unsigned** with 15 fractional bits. `0x8000` represents probability 1. For each output component write `round(Σ_t(prob_code[t] × v8[t] × 2^sV[t]) / 32768)` on the common activation scale. Keep the signed sum wide until the final rounding. |
 
-For query head `h`, use KV head `h >> 1`. A code's byte offset within either cache is `((LAYER*64 + t)*4 + (h >> 1))*8 + lane`. Score row `h` starts at `ATT.base + 4*64*h` bytes. The softmax wrapper issues one row at a time and waits for its final probability write. Compute `POS+1` in at least seven bits so position 63 produces length 64. At position zero each row contains one probability of `0x8000` and its context vector equals the reconstructed V head.
+For query head `h`, use KV head `h >> 1`. A code's byte offset within either cache is `((LAYER*512 + t)*4 + (h >> 1))*8 + lane`. Score row `h` starts at `ATT.base + 4*512*h` bytes. The softmax wrapper issues one row at a time and waits for its final probability write. Compute `POS+1` in ten bits so position 511 produces length 512. At position zero each row contains one probability of `0x8000` and its context vector equals the reconstructed V head.
 
 `ATTN_SCORE` streams one byte per clock from the K cache. Two MACs accumulate the dots for the query heads that share that key. The score scaler uses the query shift and cached key shift, then writes the two scores to their respective rows. `ATTN_MIX` fetches two probabilities and one V shift for each timestep. Each V byte feeds both query heads. The two weighted sums retain all 15 probability fractional bits until the final context write.
 
 ## Prompt and decode control
 
-The ARM writes the prompt IDs (including BOS), `PROMPT_LEN`, `MAX_NEW`, and the sample mode, then asserts `START`. A new command starts at `PC=0, LAYER=0, POS=0, TOKEN=prompt[0]`. Accept 1–64 prompt IDs in `0..511`. Each new sequence overwrites the current cache slot before reading it, so starting over only requires resetting the position and counters.
+The ARM writes `PROMPT_LEN`, `MAX_NEW`, and the sample mode, then asserts `START` and streams the prompt IDs (including BOS). A new command starts at `PC=0, LAYER=0, POS=0, TOKEN=prompt[0]`. Accept 1–512 prompt IDs in `0..511`. Each new sequence overwrites the current cache slot before reading it, so starting over only requires resetting the position and counters.
+
+The AXI `CONFIG` register at offset `0x04` stores the two 10-bit counts.
+
+| Count | Low eight bits | High two bits |
+| --- | --- | --- |
+| `PROMPT_LEN` | `[7:0]` | `[17:16]` |
+| `MAX_NEW` | `[15:8]` | `[19:18]` |
 
 - **Prefill.** Run all five layers on each supplied ID. While another prompt ID remains, `LAYER_NEXT` jumps directly to `END_TOKEN`, which consumes the next prompt ID. This avoids a 512-way classifier pass on every interior prompt position.
 - **Decode.** The last prompt ID runs the final norm, tied classifier, and `SELECT`. `END_TOKEN` emits the selected ID and uses it as `TOKEN` on the next pass. Every new pass resets `PC` and `LAYER` and advances `POS` while preserving K and V.
-- **Stop.** `MAX_NEW=0` completes prefill with zero outputs. During generation, selected ID 1 terminates before emission, following the story-generation loop in `run.c`. After an emitted ID, stop when `MAX_NEW` is reached or `POS=63`. The computation at position 63 may therefore return an ID, and the controller never indexes position 64. With output backpressure, commit the emitted ID and advance the counters once, on acceptance.
+- **Stop.** `MAX_NEW=0` completes prefill with zero outputs. During generation, selected ID 1 terminates before emission, following the story-generation loop in `run.c`. After an emitted ID, stop when `MAX_NEW` is reached or `POS=511`. Position 511 can still return one final ID. With output backpressure, commit the emitted ID and advance the counters once on acceptance.
 - **Sampling.** Greedy `SELECT` runs entirely on the FPGA. In ARM sampling mode, `SELECT` raises a request and holds the 512 logits stable. The ARM converts them using `raw / 65536`, runs the existing temperature/top-p sampler, and returns a 9-bit ID over AXI. The instruction retires on that response. Attention uses its 64-entry softmax in both modes.
 
 A fetch/decode/issue/wait FSM and the layer and position counters suffice. A classified token executes 36 projections (seven per layer plus the classifier) and 40 softmax rows. An interior prompt token executes 35 projections and the same 40 softmax rows.
@@ -113,11 +120,11 @@ The array command, tile layout, and BRAM timing come from [matmul.sv](../src/mat
 
 | Controller interface | Timing |
 |---|---|
-| Command and prompt | Latch `prompt_len` (1–64), `max_new` (0–127) and `sample_on_arm` on `start_valid && start_ready`. Supply each 9-bit prompt ID on `prompt_valid && prompt_ready`. |
+| Command and prompt | Latch `prompt_len` (1–512), `max_new` and `sample_on_arm` on `start_valid && start_ready`. Supply each 9-bit prompt ID on `prompt_valid && prompt_ready`. |
 | Instruction BRAM | Connect `inst_read_enable`, `inst_addr` and `inst` to the read port of [mem.sv](../src/mem.sv) configured with `DATA_WIDTH=32`, `DEPTH=24`, `OUTPUT_REGISTER=0` and the program image. The ROM returns a word one clock after the request and holds it when reads pause. |
 | Tensor execution | Accept one command on `exec_valid && exec_ready`. Operands and context stay stable while stalled. Pulse `exec_done` when the result is visible. Completion may coincide with acceptance. For MATMUL, `exec_m`, `exec_n`, `exec_k` and `exec_b_base` drive the array wrapper. For greedy SELECT, return `exec_selected_token` on completion. |
 | ARM sampling and output | In ARM mode, `sample_request` stays high until `sample_valid` supplies `sample_token`. A generated ID commits on `out_valid && out_ready`. The controller holds `out_token` stable while waiting. |
-| Status and reset | `done` pulses for one clock when the job finishes. A start with a prompt length outside 1–64 pulses `done` and sets `error` until the next accepted start or reset. Assert `rst` across a rising clock edge and reset the execution units with the controller to cancel in-flight work. |
+| Status and reset | `done` pulses for one clock when the job finishes. A start with a prompt length outside 1–512 pulses `done` and sets `error` until the next accepted start or reset. Assert `rst` across a rising clock edge and reset the execution units with the controller to cancel in-flight work. |
 
 If execution stalls as the next BRAM read returns, the fetch stage saves the older word and its PC in the skid register. The newer word stays in the ROM output register. Fetch pauses until decode consumes the older word. A taken branch, token boundary, or reset discards both slots before the controller can issue wrong-path work.
 
@@ -131,7 +138,7 @@ xsim controller_test -runall
 
 The accelerator top runs through the classifier on the shared memories. The `rmsnorm_exec` wrapper loads activations and gains while summing the squares. It passes the buffers to the eight-lane `rmsnorm_layer` and writes the results back one word per clock. The layer uses one shared fixed-point inverse RMS and rounds to Q16.16 within one count of exact evaluation with quantized epsilon. The `rope_exec` wrapper loads Q or K and the sine and cosine entries for the current position. It rotates one eight-lane head per clock and writes the Q16.16 values back before retiring. The `kv_store_exec` wrapper scans K and V separately and uses the same rounding rule as MATMUL. It stores each shift with the last byte of its vector. The `softmax_exec` wrapper normalizes the scores and releases the activation bank after the eighth row. The `attn_mix_exec` wrapper writes all 64 context values before the WO projection reads them. The `elementwise_exec` wrapper streams operand pairs for both residual `ADD` instructions and `SWIGLU`. In greedy mode `SELECT` at PC 22 goes to the extension port. In ARM sampling mode `sample_request` marks the 512 logits ready to read from the activation bank.
 
-The prefix integration test inserts a stalled `SELECT` after WO so it can check the original X, NORM, Q, K, V, cache entries, probabilities, and context for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 64 accelerator positions, signed rounding and saturation, and in-place writes. The elementwise test covers both operations with saturated inputs and in-place destinations.
+The prefix integration test inserts a stalled `SELECT` after WO so it can check the original X, NORM, Q, K, V, cache entries, probabilities, and context for 11 token IDs at position zero. It reads `llama2/weights_export/int8.mem` by default. The RoPE execution test covers all 512 accelerator positions, signed rounding and saturation, and in-place writes. The elementwise test covers both operations with saturated inputs and in-place destinations.
 
 From the repository root in a Vivado command shell, run
 

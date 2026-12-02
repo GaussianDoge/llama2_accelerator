@@ -69,8 +69,8 @@ static const char *wait_status(uint32_t mask, uint32_t *status)
         if (*status & mask) {
             return NULL;
         }
-        XTime_GetTime(&now);
-    } while (now - start < (XTime)COUNTS_PER_SECOND * 10);
+        usleep(POLL_DELAY_US);
+    }
     return "Timed out waiting for the accelerator.";
 }
 
@@ -95,7 +95,7 @@ static uint16_t greedy_sample(void)
 const char *accelerator_generate(const uint16_t *prompt, size_t count, unsigned max_new,
                                  void (*emit)(uint16_t, void *), void *context)
 {
-    if (count == 0 || count > ACCELERATOR_CONTEXT_LENGTH || max_new > 127) {
+    if (count == 0 || count > ACCELERATOR_CONTEXT_LENGTH || max_new > ACCELERATOR_CONTEXT_LENGTH) {
         return "Invalid prompt length or output budget.";
     }
 
@@ -104,7 +104,11 @@ const char *accelerator_generate(const uint16_t *prompt, size_t count, unsigned 
     if (error) {
         return error;
     }
-    write_reg(REG_CONFIG, (max_new << 8) | (uint32_t)count);
+    /* Low bytes hold the original counts, with the high bits in byte two. */
+    uint32_t prompt_len = (uint32_t)count;
+    uint32_t config = (prompt_len & 0xffU) | ((max_new & 0xffU) << 8);
+    config |= ((prompt_len & 0x300U) << 8) | ((max_new & 0x300U) << 10);
+    write_reg(REG_CONFIG, config);
     write_reg(REG_CTRL, CTRL_START | CTRL_SAMPLE_ON_ARM);
 
     for (size_t i = 0; i < count; i++) {

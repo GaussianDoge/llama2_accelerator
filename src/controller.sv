@@ -1,4 +1,5 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module controller #(
     parameter int PROGRAM_WORDS = 24,  // 1..256, including END_TOKEN
@@ -8,7 +9,7 @@ module controller #(
 
     input  logic start_valid,
     output logic start_ready,
-    input  logic [6:0] prompt_len, max_new,
+    input  logic [`LLAMA_COUNT_WIDTH-1:0] prompt_len, max_new,
     input  logic sample_on_arm,
     output logic prompt_ready,
     input  logic prompt_valid,
@@ -28,7 +29,7 @@ module controller #(
     input  logic exec_ready, exec_done,
     output logic [7:0] exec_pc, exec_op, exec_d, exec_a, exec_b,
     output logic [2:0] exec_layer,
-    output logic [5:0] exec_pos,
+    output logic [`LLAMA_POS_WIDTH-1:0] exec_pos,
     output logic [8:0] exec_token,
     output logic [15:0] exec_m, exec_n, exec_k,  // MATMUL dimensions
     output logic [31:0] exec_b_base,            // MATMUL B-bank byte offset
@@ -42,7 +43,7 @@ module controller #(
     localparam logic [18:0] FIRST_LAYER_BASE = 19'h08000, LAYER_BYTES = 19'h0b400;
     typedef enum logic [1:0] {IDLE, GET_PROMPT, RUN} state_t;
     state_t state;
-    logic [6:0] prompt_left, new_left;
+    logic [`LLAMA_COUNT_WIDTH-1:0] prompt_left, new_left;
     logic arm_sampling;
     logic [18:0] layer_base;
 
@@ -78,8 +79,9 @@ module controller #(
     );
 
     // A new job latches its configuration once. Each token reuses the same program.
-    wire bad_length = prompt_len == 0 || prompt_len > 64;
-    wire last_token = !more_prompt && (!out_valid || new_left == 1 || exec_pos == 63);
+    wire bad_length = prompt_len == '0 || prompt_len > `LLAMA_COUNT_WIDTH'(`LLAMA_CONTEXT_LENGTH);
+    wire last_position = exec_pos == `LLAMA_POS_WIDTH'(`LLAMA_CONTEXT_LENGTH - 1);
+    wire last_token = !more_prompt && (!out_valid || new_left == 1 || last_position);
     assign busy = state != IDLE;
     assign start_ready = !rst && state == IDLE;
     assign prompt_ready = state == GET_PROMPT;

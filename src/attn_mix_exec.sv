@@ -1,35 +1,36 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 // ATTN_MIX. Accumulate both query heads that share each cached V head.
 module attn_mix_exec (
     input  logic clk, rst, start,
-    input  logic [10:0] prob_base, ctx_base,
+    input  logic [`LLAMA_ACT_AW-1:0] prob_base, ctx_base,
     input  logic [2:0] layer,
-    input  logic [5:0] pos,
+    input  logic [`LLAMA_POS_WIDTH-1:0] pos,
     output logic busy, done,
 
     output logic act_read_enable,
-    output logic [10:0] act_read_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_read_addr,
     input  logic [31:0] act_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data,
 
     output logic v_read_enable,
-    output logic [13:0] v_read_addr,
+    output logic [`LLAMA_KV_AW-1:0] v_read_addr,
     input  logic [7:0] v_read_data,
     output logic v_shift_read_enable,
-    output logic [8:0] v_shift_read_addr,
+    output logic [`LLAMA_KV_SHIFT_AW-1:0] v_shift_read_addr,
     input  logic [7:0] v_shift_read_data
 );
-    // 25 product bits, up to 25 shift bits, and six bits for 64 terms.
-    localparam int ACC_WIDTH = 56;
+    // 25 product bits, up to 25 shift bits, and room to sum a full row.
+    localparam int ACC_WIDTH = 25 + 25 + `LLAMA_POS_WIDTH;
     typedef enum logic [1:0] {IDLE, READ_PROBS, READ_VALUES, STORE} state_t;
     state_t state;
 
-    logic [10:0] att_word_base, ctx_word_base;
+    logic [`LLAMA_ACT_AW-1:0] att_word_base, ctx_word_base;
     logic [2:0] cache_layer;
-    logic [5:0] time_index, last_pos;
+    logic [`LLAMA_POS_WIDTH-1:0] time_index, last_pos;
     logic [1:0] kv_head;
     wire last_time = time_index == last_pos;
     wire first_time = time_index == '0;
@@ -58,21 +59,21 @@ module attn_mix_exec (
         logic round_up;
         whole = value >>> 15;
         round_up = value[14] && ((|value[13:0]) || whole[0]);
-        if (whole >= 56'sd2147483647) return 32'h7fff_ffff;
-        if (whole < -56'sd2147483648) return 32'h8000_0000;
+        if (whole >= ACC_WIDTH'(32'sh7fff_ffff)) return 32'h7fff_ffff;
+        if (whole < ACC_WIDTH'(32'sh8000_0000)) return 32'h8000_0000;
         return whole[31:0] + 32'(round_up);
     endfunction
 
     assign busy = state != IDLE;
     assign act_read_enable = !rst && state == READ_PROBS && !prob_index[1];
-    assign act_read_addr = att_word_base + 11'({kv_head, prob_index[0], time_index});
+    assign act_read_addr = att_word_base + `LLAMA_ACT_AW'({kv_head, prob_index[0], time_index});
     assign v_shift_read_enable = act_read_enable && !prob_index[0];
     assign v_shift_read_addr = {cache_layer, time_index};
 
     assign v_read_enable = !rst && state == READ_VALUES && !v_index[3];
     assign v_read_addr = {cache_layer, time_index, kv_head, v_index[2:0]};
     assign act_write_enable = !rst && write_valid;
-    assign act_write_addr = ctx_word_base + 11'({kv_head, write_lane});
+    assign act_write_addr = ctx_word_base + `LLAMA_ACT_AW'({kv_head, write_lane});
 
     for (genvar side = 0; side < 2; side++) begin : g_query_head
         logic signed [24:0] product;

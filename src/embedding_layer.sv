@@ -1,25 +1,26 @@
 `timescale 1ns / 1ps
+`include "stories260k_config.svh"
 
 module embedding_layer (
     input  logic clk, rst, start,
     input  logic [8:0] token,
-    input  logic [10:0] dest_base,
+    input  logic [`LLAMA_ACT_AW-1:0] dest_base,
     output logic busy, done,
 
     output logic b_read_enable,
     output logic [12:0] b_read_addr,
     input  logic [511:0] b_read_data,
     output logic const_read_enable,
-    output logic [12:0] const_read_addr,
+    output logic [`LLAMA_CONST_AW-1:0] const_read_addr,
     input  logic [15:0] const_read_data,
     output logic act_write_enable,
-    output logic [10:0] act_write_addr,
+    output logic [`LLAMA_ACT_AW-1:0] act_write_addr,
     output logic [31:0] act_write_data
 );
     typedef enum logic [1:0] {IDLE, READ_TILE, WAIT_TILE, STREAM} state_t;
     state_t state;
     logic [8:0] token_id;
-    logic [10:0] base;
+    logic [`LLAMA_ACT_AW-1:0] base;
     logic [5:0] feature;
     logic [5:0] write_index;
     logic write_valid;
@@ -35,7 +36,7 @@ module embedding_layer (
     wire signed [7:0] code = b_read_data[8*{feature[2:0], token_id[2:0]} +: 8];
     wire round_up = product[5] && ((|product[4:0]) || product[6]);
     assign act_write_data = 32'($signed(product[24:6])) + 32'(round_up);
-    assign act_write_addr = base + 11'(write_index);
+    assign act_write_addr = base + `LLAMA_ACT_AW'(write_index);
     assign act_write_enable = !rst && write_valid;
 
     always_ff @(posedge clk) begin
